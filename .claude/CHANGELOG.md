@@ -1,5 +1,28 @@
 # Changelog
 
+## [2026-12-07 15:00] - Move from chrono to jiff; refresh Cargo.lock
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.toml`: `chrono` replaced by `jiff` 0.2 (`default-features = false`, `std` only: no tzdb). chrono is unmaintained (RUSTSEC-2026-0543), and bindcar was the last crate pulling it into bindy's graph, which fails bindy's `cargo audit` gate.
+- `src/dnssec.rs`: `convert_bind_timestamp` parses BIND's ctime-style `rndc dnssec -status` timestamps with `jiff::civil::DateTime::strptime` (same `%a %b %e %H:%M:%S %Y` format, same naive ISO 8601 output, raw pass-through on failure).
+- `src/zones_types.rs`: the default SOA serial takes today's UTC date from `jiff::Timestamp::now()`.
+- `src/dnssec_test.rs`: new `test_parse_status_single_digit_day_timestamp` (BIND's space-padded `%e` day). `src/zones_test.rs`: the default-serial test now checks the date part is today's UTC date.
+- `Cargo.lock`: `cargo update` (semver-compatible). Clears the 19 RustSec advisories the old lock carried (rustls 0.23.45, rustls-webpki, serde_json, url, zip, ctutils, webpki-root-certs, kube-client 4.2.0 `openssl-tls`) and the rustix / tokio / pin-project-lite warnings; `cargo audit` now reports none.
+
+### Why
+Unblock bindy PR #599, whose security scan fails on RUSTSEC-2026-0543 through bindcar 0.9.0 only.
+
+### Verification
+`cargo fmt --check` clean; `cargo clippy --all-targets -- -D warnings` clean, with and without `--features k8s-token-review`; `cargo test --all-features`: 447 passed, 0 failed; `cargo audit`: 0 vulnerabilities, 0 warnings.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-10-04 19:00] - release: sync Cargo.lock to 0.9.0
 
 **Author:** Erick Bourgeois

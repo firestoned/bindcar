@@ -172,6 +172,16 @@ fn test_parse_status_unparseable_timestamp_kept_raw() {
     assert_eq!(key.published_since.as_deref(), Some("not a date"));
 }
 
+/// BIND pads a single-digit day with a space (`%e`, ctime style), so the
+/// line carries two spaces before the day. It must still convert.
+#[test]
+fn test_parse_status_single_digit_day_timestamp() {
+    let input = "dnssec-policy: p\n\nkey: 1 (ECDSAP256SHA256), CSK\n  published:      yes - since Mon Dec  7 03:04:05 2026\n";
+    let status = parse_dnssec_status(input);
+    let key = &status.keys[0];
+    assert_eq!(key.published_since.as_deref(), Some("2026-12-07T03:04:05"));
+}
+
 // ---------------------------------------------------------------------------
 // DNSKEY parsing / key tag / DS computation (RFC 4034 / RFC 4509 vectors)
 // ---------------------------------------------------------------------------

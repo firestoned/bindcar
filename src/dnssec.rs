@@ -126,8 +126,8 @@ pub struct DnssecStatus {
 /// Converts a BIND ctime-style timestamp to naive ISO 8601, passing the raw
 /// string through when it does not parse (never drop information).
 fn convert_bind_timestamp(raw: &str) -> String {
-    match chrono::NaiveDateTime::parse_from_str(raw.trim(), BIND_STATUS_TIME_FORMAT) {
-        Ok(dt) => dt.format(ISO8601_NAIVE_FORMAT).to_string(),
+    match jiff::civil::DateTime::strptime(BIND_STATUS_TIME_FORMAT, raw.trim()) {
+        Ok(dt) => dt.strftime(ISO8601_NAIVE_FORMAT).to_string(),
         Err(_) => raw.trim().to_string(),
     }
 }

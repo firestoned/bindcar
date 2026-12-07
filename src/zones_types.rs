@@ -65,8 +65,8 @@ pub struct SoaRecord {
 
 fn default_serial() -> u32 {
     // Generate serial as YYYYMMDD01
-    let now = chrono::Utc::now();
-    let date_part = now.format("%Y%m%d").to_string();
+    let now = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
+    let date_part = now.strftime("%Y%m%d").to_string();
     format!("{}01", date_part).parse().unwrap_or(2025120601)
 }
 

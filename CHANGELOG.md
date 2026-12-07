@@ -38,6 +38,13 @@ existing C-1 `rndc addzone` injection guard is preserved.
 
 ### Security
 
+#### [2026-12-07] - Drop unmaintained chrono for jiff; refresh dependencies
+
+**Author:** Erick Bourgeois
+
+- `chrono` (unmaintained, RUSTSEC-2026-0543) replaced by `jiff` for the default SOA serial and the `rndc dnssec -status` timestamp conversion. API output is unchanged: serials are still `YYYYMMDD01` in UTC, DNSSEC `*Since` fields still naive ISO 8601.
+- `Cargo.lock` refreshed within semver: clears 19 RustSec advisories (rustls, rustls-webpki, serde_json, url, zip, ctutils, webpki-root-certs, kube-client `openssl-tls`).
+
 #### [2026-06-09] - TSIG key out of argv (B-7)
 
 **Author:** Erick Bourgeois
