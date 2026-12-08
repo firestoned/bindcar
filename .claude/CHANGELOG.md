@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-12-08 09:00] - Kind E2E: load a single-platform image archive
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `integration-test/kind-e2e.sh`: the image is saved for the node's platform only (`docker image save --platform <os>/<arch>`) and loaded with `kind load image-archive`, instead of `kind load docker-image`. Falls back to `kind load docker-image` where Docker (< 28) has no `save --platform`.
+
+### Why
+GitHub runners now run Docker 29 with the containerd image store. A pulled multi-platform image keeps every platform in its index but only the pulled platform's layers, and `kind load docker-image` imports with `ctr images import --all-platforms`, failing with `ctr: content digest sha256:...: not found`. This is kind issue #3795 (open; no fix through kind v0.33); the change is kind's own documented workaround (kind PR #4247). It broke every PR's Kind E2E, dependabot's included, not only PR #163.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-07 15:00] - Move from chrono to jiff; refresh Cargo.lock
 
 **Author:** Erick Bourgeois

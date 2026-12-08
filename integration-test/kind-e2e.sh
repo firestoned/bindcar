@@ -162,7 +162,25 @@ log "waiting for node Ready"
 kubectl wait --for=condition=Ready nodes --all --timeout=300s || fail "kind node did not become Ready"
 
 log "loading image into kind"
-kind load docker-image "$BINDCAR_IMAGE" --name "$KIND_CLUSTER"
+# With Docker's containerd image store (default on current GitHub runners,
+# Docker 29), a pulled multi-platform image keeps the index for every platform
+# but the layers of only the one pulled. `kind load docker-image` imports with
+# `ctr images import --all-platforms` and fails on the missing content
+# ("ctr: content digest sha256:...: not found"; kind issue #3795, unfixed
+# through kind v0.33). kind's documented workaround (kind PR #4247): save only
+# the node's platform and load that archive. Docker before 28 has no
+# `save --platform`; fall back to the plain load there.
+node_platform="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')"
+image_archive="$(mktemp "${TMPDIR:-/tmp}/bindcar-image.XXXXXX")"
+if docker image save --platform "$node_platform" -o "$image_archive" "$BINDCAR_IMAGE" 2>/dev/null; then
+  kind load image-archive "$image_archive" --name "$KIND_CLUSTER" \
+    || { rm -f "$image_archive"; fail "kind load image-archive failed for $BINDCAR_IMAGE ($node_platform)"; }
+else
+  log "docker image save --platform unsupported; using kind load docker-image"
+  kind load docker-image "$BINDCAR_IMAGE" --name "$KIND_CLUSTER" \
+    || { rm -f "$image_archive"; fail "kind load docker-image failed for $BINDCAR_IMAGE"; }
+fi
+rm -f "$image_archive"
 
 # --- [3/10] Namespace + secrets ----------------------------------------------
 log "[3/10] creating namespace and credentials"
