@@ -111,6 +111,13 @@ fn test_soa_record_with_defaults() {
 #[test]
 fn test_soa_record_default_serial() {
     // Test that serial defaults to YYYYMMDD01 format when not provided
+    let today = || {
+        jiff::Timestamp::now()
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .strftime("%Y%m%d")
+            .to_string()
+    };
+    let before = today();
     let json = r#"{
         "primaryNs": "ns1.example.com.",
         "adminEmail": "admin.example.com."
@@ -124,6 +131,12 @@ fn test_soa_record_default_serial() {
     let serial_str = soa.serial.to_string();
     assert_eq!(serial_str.len(), 10, "Serial should be 10 digits");
     assert!(serial_str.ends_with("01"), "Serial should end with 01");
+
+    // The date part is today's UTC date (read either side of the parse, in
+    // case the test runs across midnight UTC).
+    let after = today();
+    let date_part = &serial_str[..8];
+    assert!(date_part == before || date_part == after, "{date_part}");
 
     // Verify default values for other fields
     assert_eq!(soa.refresh, 3600);

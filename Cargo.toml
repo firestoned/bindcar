@@ -39,7 +39,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 # Date/Time
-chrono = "0.4"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 
 # Logging
 tracing = "0.1"
@@ -61,7 +61,7 @@ lazy_static = "1.5"
 tower_governor = { version = "0.8", optional = true }
 
 # RNDC client
-rndc = "0.1.5"
+rndc = "0.1.7"
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive", "env"] }
