@@ -1941,7 +1941,7 @@ fn test_acl_patch_replaces_raw_form_of_the_same_acl() {
 }
 
 /// BA-08: an empty allowTransfer means "nobody", not "inherit the default"
-/// (BIND 9.18's default allows any client).
+/// (BIND 9.18's default allows any client; 9.20's refuses remote clients).
 #[test]
 fn test_acl_patch_empty_allow_transfer_denies_all() {
     let mut config =

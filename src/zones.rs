@@ -559,7 +559,8 @@ async fn write_atomically(target: &std::path::Path, content: &str) -> std::io::R
 ///
 /// An explicit empty `allowTransfer` renders as `allow-transfer { none; }`:
 /// an empty list asks for nobody, and dropping the directive would instead
-/// inherit BIND's default, which allows any client (BA-08). An absent list
+/// inherit the server's default, which on BIND 9.18 allows any client
+/// (BA-08); 9.20 refuses remote clients by default. An absent list
 /// renders nothing, so the server-wide setting applies.
 ///
 /// # Arguments
@@ -850,7 +851,8 @@ fn parse_patch_addresses(
 /// verbatim form of the same directive, so it is never emitted twice.
 ///
 /// An empty `allowTransfer` renders `allow-transfer { none; }`: removing the
-/// directive would inherit BIND's default, which allows any client (BA-08).
+/// directive would inherit the server's default, which on BIND 9.18 allows
+/// any client (BA-08).
 /// An empty `alsoNotify` or `allowUpdate` removes the directive, whose BIND
 /// defaults are "notify nobody extra" and "accept no updates".
 ///
@@ -1617,7 +1619,7 @@ pub const DNSSEC_POLICY_NONE: &str = "none";
 /// configuration, enforcing the ADR-0001 transition rules.
 ///
 /// Merge semantics: a `None` request field means "leave as is", never
-/// "remove" — verified on BIND 9.18.50, re-issuing a zone config without its
+/// "remove". Verified on BIND 9.18.50 and 9.20.32: re-issuing a zone config without its
 /// `dnssec-policy` abruptly unsigns the zone at the next reconfig.
 ///
 /// * a policy name enables signing or switches policies (BIND manages the
@@ -1869,7 +1871,7 @@ pub async fn modify_zone(
         })?;
 
     // A stored dnssec-policy is not applied by modzone alone (verified on
-    // BIND 9.18.50, ADR-0001): reconfig activates it. If reconfig fails the
+    // BIND 9.18.50 and 9.20.32, ADR-0001): reconfig activates it. If reconfig fails the
     // config IS persisted — named applies it on its next reconfig/restart —
     // so report that state honestly instead of a clean failure.
     if dnssec_changed {

@@ -41,11 +41,48 @@ key: 33306 (ECDSAP256SHA256), CSK
   - key rrsig:      unretentive
 ";
 
+/// Real `rndc dnssec -status` output captured from BIND 9.20.32 (the
+/// supported baseline since 2026-12-29) for a zone signed with a CSK policy.
+/// The line format is unchanged from 9.18.50.
+const STATUS_SIGNED_CSK_920: &str = "dnssec-policy: e2e-policy
+current time:  Tue Dec 29 23:03:34 2026
+
+key: 21735 (ECDSAP256SHA256), CSK
+  published:      yes - since Tue Dec 29 23:03:34 2026
+  key signing:    yes - since Tue Dec 29 23:03:34 2026
+  zone signing:   yes - since Tue Dec 29 23:03:34 2026
+
+  No rollover scheduled
+  - goal:           omnipresent
+  - dnskey:         rumoured
+  - ds:             hidden
+  - zone rrsig:     rumoured
+  - key rrsig:      rumoured
+";
+
+/// Real BIND 9.20.32 output just after the switch to the built-in "insecure"
+/// policy. Unlike the 9.18.50 capture, the DS state is still `unretentive`.
+const STATUS_INSECURE_920: &str = "dnssec-policy: insecure
+current time:  Tue Dec 29 23:03:35 2026
+
+key: 21735 (ECDSAP256SHA256), CSK
+  published:      no
+  key signing:    no
+  zone signing:   no
+
+  Key has been removed from the zone
+  - goal:           hidden
+  - dnskey:         unretentive
+  - ds:             unretentive
+  - zone rrsig:     unretentive
+  - key rrsig:      unretentive
+";
+
 /// Real output for a zone with no dnssec-policy at all.
 const STATUS_UNSIGNED: &str = "Zone does not have dnssec-policy";
 
 /// Synthetic split-key (KSK+ZSK) status with a scheduled rollover, in the
-/// same line format BIND 9.18 emits.
+/// same line format BIND 9.18 and 9.20 emit.
 const STATUS_KSK_ZSK_ROLLOVER: &str = "dnssec-policy: split
 current time:  Sun Sep 27 22:07:11 2026
 
@@ -396,4 +433,34 @@ fn test_zone_status_dnssec_block_serializes_unknown_algorithm() {
         json["keys"][0]["algorithm"],
         serde_json::json!(FUTURE_ALGORITHM_MNEMONIC)
     );
+}
+
+#[test]
+fn test_parse_status_signed_csk_bind_9_20() {
+    let status = parse_dnssec_status(STATUS_SIGNED_CSK_920);
+    assert_eq!(status.policy.as_deref(), Some("e2e-policy"));
+    assert!(status.signed);
+    assert_eq!(status.keys.len(), 1);
+
+    let key = &status.keys[0];
+    assert_eq!(key.tag, 21735);
+    assert_eq!(key.algorithm, "ECDSAP256SHA256");
+    assert_eq!(key.role, "CSK");
+    assert!(key.published && key.key_signing && key.zone_signing);
+    assert_eq!(key.published_since.as_deref(), Some("2026-12-29T23:03:34"));
+    assert_eq!(key.dnskey_state.as_deref(), Some("rumoured"));
+    assert_eq!(key.ds_state.as_deref(), Some("hidden"));
+}
+
+#[test]
+fn test_parse_status_insecure_policy_not_signed_bind_9_20() {
+    let status = parse_dnssec_status(STATUS_INSECURE_920);
+    assert_eq!(status.policy.as_deref(), Some("insecure"));
+    assert!(!status.signed);
+
+    let key = &status.keys[0];
+    assert!(key.removed);
+    assert!(!key.published);
+    assert_eq!(key.dnskey_state.as_deref(), Some("unretentive"));
+    assert_eq!(key.ds_state.as_deref(), Some("unretentive"));
 }

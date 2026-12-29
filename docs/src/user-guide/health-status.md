@@ -105,7 +105,7 @@ curl http://localhost:8080/api/v1/server/status \
 
 ```json
 {
-  "status": "version: 9.18.10\nCPUs found: 4\nworker threads: 4\nUDP listeners per interface: 4\nnumber of zones: 12 (0 automatic)\ndebug level: 0\nxfers running: 0\nxfers deferred: 0\nsoa queries in progress: 0\nquery logging is OFF\nrecursive clients: 0/900/1000\ntcp clients: 0/150/150\nTCP high-water: 0\nserver is up and running"
+  "status": "version: BIND 9.20.32 (Stable Release) <id:1d7ea6e>\nCPUs found: 4\nworker threads: 4\nnumber of zones: 12 (0 automatic)\ndebug level: 0\nxfers running: 0\nxfers deferred: 0\nxfers first refresh: 0\nsoa queries in progress: 0\nquery logging is OFF\nresponse logging is OFF\nrecursive clients: 0/900/1000\nrecursive high-water: 0\ntcp clients: 0/150\nTCP high-water: 0\nserver is up and running"
 }
 ```
 

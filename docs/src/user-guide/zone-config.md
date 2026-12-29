@@ -242,7 +242,7 @@ Specifies which DNSSEC policy to apply to the zone:
 - **Format**: Name of a DNSSEC policy defined in BIND9 configuration
 - **Examples**: `"default"`, `"high-security"`, `"custom-policy"`
 - **Requirements**:
-  - BIND9 9.16 or newer
+  - BIND 9.18 or newer (9.20 tested)
   - Policy must be defined in `named.conf`
   - Should be used with `inlineSigning: true`
 

@@ -105,7 +105,7 @@ Authorization: Bearer <token>
 
 ```json
 {
-  "status": "version: 9.18.24-1ubuntu1.1-Ubuntu\nserver is up and running"
+  "status": "version: BIND 9.20.32 (Stable Release) <id:1d7ea6e>\nserver is up and running"
 }
 ```
 

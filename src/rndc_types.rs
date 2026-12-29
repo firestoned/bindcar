@@ -309,7 +309,7 @@ pub struct ZoneConfig {
     // DNSSEC options
     /// `dnssec-policy` name. Typed (not a `raw_options` entry) per ADR-0001:
     /// the showzone → modzone round-trip must never drop it by accident —
-    /// verified on BIND 9.18.50, re-issuing a zone config without the
+    /// verified on BIND 9.18.50 and 9.20.32, re-issuing a zone config without the
     /// directive abruptly unsigns the zone at the next reconfig.
     pub dnssec_policy: Option<String>,
     pub inline_signing: Option<bool>,

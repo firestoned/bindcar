@@ -1,5 +1,25 @@
 # Changelog
 
+## [2026-12-29 18:30] - Tests and docs move to BIND 9.20
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `integration-test/kind-e2e.sh`, `integration-test/drone-external-bind9.sh`: default image `internetsystemsconsortium/bind9:9.20` (was `9.18`), and `named` runs with `-n 4`. The drone test now publishes BIND's ports and binds bindcar's API on 127.0.0.1 only, since it runs `named` with `allow-update { any; }` and bindcar with auth disabled.
+- `src/dnssec_test.rs`: real `rndc dnssec -status` captures from BIND 9.20.32 (signed CSK, and just after the switch to `insecure`), with tests.
+- `src/rndc.rs`, `src/rndc_types.rs`, `src/zones.rs`, `src/zones_test.rs`: comments citing BIND behavior now name both verified versions; the BA-08 comments note that 9.20 refuses remote zone transfers by default where 9.18 allows any client.
+- Docs: `docs/src/advanced/dnssec.md`, `reference/api-zones.md`, `reference/api-health.md`, `user-guide/zone-config.md`, `user-guide/health-status.md`, `getting-started/architecture.md`, `developer-guide/contributing.md`, `README.md`: BIND 9.20 is the tested version and 9.18 is still supported (was "9.16+"); sample `rndc status` output is from 9.20.32; architecture notes the `named -n` thread cap.
+- `docs/adr/0001-dnssec-lifecycle-transitions.md`: addendum recording the 9.20.32 re-verification. `.github/community/07-dnssec-lifecycle.md`: same note.
+
+### Why
+9.20 is the current stable BIND release. The ADR-0001 quirks bindcar relies on (modzone stores a `dnssec-policy` without applying it until reconfig; re-issuing a zone config without the policy unsigns abruptly) were re-checked on 9.20.32 and are unchanged, and the kind e2e stages 8 to 10 passed 27 of 27 against it outside kind. `named` sizes its thread pools from the CPU count: on a 96-core host under a 256 PID limit, 9.18 segfaults when it needs a new thread and 9.20 refuses to start, so the test pods cap threads with `-n`.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (plus test harness defaults)
+
 ## [2026-12-08 09:00] - Kind E2E: load a single-platform image archive
 
 **Author:** Erick Bourgeois

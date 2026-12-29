@@ -161,7 +161,8 @@ Only once those are settled should the task list below be executed.
       kind e2e stage 9 (`integration-test/kind-e2e.sh`): create unsigned →
       enable → DNSKEY/RRSIG appear → read DS → refused removal → insecure →
       unsigned → removal. Same flow validated live against BIND 9.18.50
-      outside kind on 2026-09-27.
+      outside kind on 2026-09-27, and against 9.20.32 (now the e2e default)
+      on 2026-12-29.
 - [x] `docs/src/advanced/dnssec.md`: delete-and-recreate procedure replaced
       with the PATCH lifecycle + DS/checkds/status API documentation.
 - [x] [`01-dnssec-feature-summary.md`](01-dnssec-feature-summary.md)'s

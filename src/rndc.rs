@@ -276,7 +276,7 @@ impl RndcExecutor {
     ///
     /// Loads new or changed configuration without re-transferring or
     /// bouncing unaffected zones. Required after [`Self::modzone`] stores a
-    /// `dnssec-policy`: verified on BIND 9.18.50 (ADR-0001), modzone
+    /// `dnssec-policy`: verified on BIND 9.18.50 and 9.20.32 (ADR-0001), modzone
     /// persists the policy to the NZD without applying it to the running
     /// zone — only a reconfig (or full reload) activates it.
     ///

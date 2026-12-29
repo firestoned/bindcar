@@ -34,7 +34,7 @@ cd "$REPO_ROOT"
 KIND_CLUSTER="${KIND_CLUSTER:-bindcar-e2e}"
 NS="${E2E_NAMESPACE:-bindcar-e2e}"
 BINDCAR_IMAGE="${BINDCAR_IMAGE:-bindcar:e2e}"
-BIND9_IMAGE="${BIND9_IMAGE:-internetsystemsconsortium/bind9:9.18}"
+BIND9_IMAGE="${BIND9_IMAGE:-internetsystemsconsortium/bind9:9.20}"
 RNDC_KEY_NAME="rndc-key"
 RNDC_ALGORITHM="hmac-sha256"
 API_PORT=8080
@@ -268,7 +268,10 @@ spec:
       # add -g: run named in the foreground (required for a container) and log to
       # stderr so kubectl logs shows its output. This overrides the default CMD,
       # which would log to a file via -f.
-      args: ["-g", "-c", "/etc/bind/named.conf"]
+      # -n caps worker threads: named otherwise sizes its pools from the node's
+      # CPU count, and on a many-core node under a kubelet podPidsLimit 9.20
+      # refuses to start (isc_thread_create: fatal error).
+      args: ["-g", "-c", "/etc/bind/named.conf", "-n", "4"]
       volumeMounts:
         - { name: bind-config, mountPath: /etc/bind }
         - { name: zone-dir, mountPath: /var/cache/bind }
@@ -412,7 +415,8 @@ curl_assert "PATCH /zones/foo.bar (enable dnssec)" "200" \
   -d '{"dnssecPolicy":"e2e-policy"}'
 
 # The PATCH runs modzone + reconfig (modzone alone stores but does not apply
-# the policy — BIND 9.18, ADR-0001). Key generation is asynchronous: poll.
+# the policy, verified on BIND 9.18.50 and 9.20.32, ADR-0001). Key generation
+# is asynchronous: poll.
 signed=""
 for _ in $(seq 1 30); do
   signed=$(api_get "/api/v1/zones/foo.bar/status" | jq -r '.dnssec.signed // false')

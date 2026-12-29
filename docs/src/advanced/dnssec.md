@@ -16,8 +16,10 @@ Bindcar supports DNSSEC through two key configuration options:
 ## Prerequisites
 
 ### BIND9 Version Requirements
-- **BIND9 9.16+** is required for `dnssec-policy` support
-- Older versions may support manual DNSSEC configuration but are not covered here
+- **BIND 9.20** is the version bindcar is tested against (the kind end-to-end
+  suite runs the full DNSSEC lifecycle on it); 9.18 is also supported
+- `dnssec-policy` itself needs BIND 9.16 or newer, but 9.16 is end of life
+  and not tested
 
 ### BIND9 DNSSEC Policy Configuration
 
@@ -112,7 +114,7 @@ Specifies the name of a DNSSEC policy defined in your BIND9 configuration.
 - **Example values**: `"default"`, `"high-security"`, `"custom-policy"`
 - **Requirements**:
   - Must reference a policy defined in BIND9's `named.conf`
-  - Requires BIND9 9.16 or newer
+  - Requires BIND 9.18 or newer (9.20 tested)
   - Should be used with `inlineSigning: true`
 
 #### `inlineSigning` (Optional)
@@ -535,7 +537,7 @@ logging {
 
 To enable DNSSEC on a **live** zone — no deletion, no recreation, no downtime:
 
-1. **Verify BIND9 version** (`named -v`; 9.16+ required)
+1. **Verify BIND9 version** (`named -v`; 9.20 tested, 9.18 supported)
 2. **Define the DNSSEC policy** in BIND9 configuration (`rndc reconfig` after)
 3. **Use the PATCH endpoint**:
 
@@ -550,7 +552,7 @@ curl -X PATCH http://localhost:8080/api/v1/zones/example.com \
 configuration, bindcar enables it implicitly (BIND requires dynamic DNS or
 inline signing with `dnssec-policy`). bindcar applies the change with
 `rndc modzone` **and** `rndc reconfig` — modzone alone stores the policy
-without applying it (verified on BIND 9.18; see ADR-0001).
+without applying it (verified on BIND 9.18.50 and 9.20.32; see ADR-0001).
 
 Omitting `dnssecPolicy` in a PATCH always means "leave signing unchanged" —
 DNSSEC can never be turned off by accident.
@@ -608,10 +610,10 @@ DNSKEY records. The safe sequence, per the official BIND procedure:
 
 ### Algorithm Selection
 
-Recommended algorithms (BIND9 9.16+):
+Recommended algorithms:
 - **ECDSA P-256 (algorithm 13)**: Good balance, widely supported
 - **ECDSA P-384 (algorithm 14)**: Higher security
-- **Ed25519 (algorithm 15)**: Modern, efficient (BIND9 9.18+)
+- **Ed25519 (algorithm 15)**: Modern, efficient
 
 Avoid legacy algorithms:
 - RSA/SHA-1 (algorithms 5, 7): Deprecated
