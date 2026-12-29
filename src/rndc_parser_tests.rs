@@ -986,4 +986,87 @@ mod tests {
         assert_eq!(config.dnssec_policy, None);
         assert_eq!(config.inline_signing, None);
     }
+
+    // ========== ACL fidelity on read-modify-write (security review BA-05) ==========
+    //
+    // A PATCH parses `rndc showzone` output and writes the whole block back
+    // with `rndc modzone`. Any ACL element the typed model cannot represent
+    // exactly must survive that round trip verbatim; narrowing or dropping it
+    // silently changes who may transfer or update the zone.
+
+    /// Parse a showzone line and return the block a PATCH would write back.
+    fn round_trip(output: &str) -> String {
+        parse_showzone(output).unwrap().to_rndc_block()
+    }
+
+    #[test]
+    fn test_allow_transfer_network_prefix_is_preserved() {
+        let block = round_trip(
+            r#"zone "acl.test" { type primary; file "/z"; allow-transfer { 10.0.0.0/8; }; };"#,
+        );
+        assert!(block.contains("10.0.0.0/8"), "prefix narrowed: {block}");
+        assert!(!block.contains("10.0.0.0;"), "prefix dropped: {block}");
+    }
+
+    #[test]
+    fn test_allow_transfer_host_prefix_is_typed() {
+        let config = parse_showzone(
+            r#"zone "acl.test" { type primary; file "/z"; allow-transfer { 192.0.2.1/32; }; };"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.allow_transfer,
+            Some(vec!["192.0.2.1".parse::<IpAddr>().unwrap()])
+        );
+    }
+
+    #[test]
+    fn test_allow_transfer_none_keyword_is_preserved() {
+        let block = round_trip(
+            r#"zone "acl.test" { type primary; file "/z"; allow-transfer { none; }; };"#,
+        );
+        assert!(block.contains("allow-transfer { none; }"), "lost: {block}");
+    }
+
+    #[test]
+    fn test_allow_update_negation_and_prefix_are_preserved() {
+        let block = round_trip(
+            r#"zone "acl.test" { type primary; file "/z"; allow-update { !192.0.2.66; 192.0.2.0/24; }; };"#,
+        );
+        assert!(block.contains("!192.0.2.66"), "negation dropped: {block}");
+        assert!(block.contains("192.0.2.0/24"), "prefix narrowed: {block}");
+    }
+
+    #[test]
+    fn test_allow_update_keywords_are_preserved() {
+        for acl in ["none", "localhost", "any"] {
+            let output = format!(
+                r#"zone "acl.test" {{ type primary; file "/z"; allow-update {{ {acl}; }}; }};"#
+            );
+            let config = parse_showzone(&output).unwrap();
+            assert!(
+                config.allow_update_raw.is_some(),
+                "allow-update {{ {acl}; }} was not kept"
+            );
+            assert!(
+                config.to_rndc_block().contains(&format!("{acl};")),
+                "allow-update {{ {acl}; }} dropped on write-back"
+            );
+        }
+    }
+
+    #[test]
+    fn test_nested_acl_block_is_preserved_whole() {
+        let output = r#"zone "acl.test" { type primary; file "/z"; allow-query { !{ 192.0.2.9; }; any; }; notify yes; };"#;
+        let config = parse_showzone(output).unwrap();
+        let block = config.to_rndc_block();
+        assert!(
+            block.contains("allow-query { !{ 192.0.2.9; }; any; }"),
+            "nested block truncated: {block}"
+        );
+        assert!(
+            !config.raw_options.contains_key("any"),
+            "tail of a nested block was parsed as its own statement"
+        );
+    }
 }

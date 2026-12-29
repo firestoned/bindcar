@@ -258,8 +258,12 @@ async fn probe_zone_dir(zone_dir: &str) -> bool {
     true
 }
 
-/// Readiness check endpoint
-async fn ready_check(State(state): State<AppState>) -> Json<ReadyResponse> {
+/// Readiness check endpoint.
+///
+/// Returns 200 when every check passes and 503 otherwise. The status code is
+/// what matters: a Kubernetes `httpGet` probe ignores the body, so a 200 with
+/// `"ready": false` would never mark the pod NotReady.
+async fn ready_check(State(state): State<AppState>) -> (StatusCode, Json<ReadyResponse>) {
     let mut checks = Vec::new();
     let mut ready = true;
 
@@ -281,7 +285,12 @@ async fn ready_check(State(state): State<AppState>) -> Json<ReadyResponse> {
     ready &= rndc_ok;
     checks.push(ready_check_label("rndc", rndc_ok));
 
-    Json(ReadyResponse { ready, checks })
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(ReadyResponse { ready, checks }))
 }
 
 #[tokio::main]
@@ -610,6 +619,7 @@ async fn start_server(
         nsupdate,
         zone_dir: zone_dir.clone(),
         key_dir,
+        zone_write_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
 
     // build api routes

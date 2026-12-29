@@ -434,12 +434,210 @@ pub fn is_normalized_zone_dir(path: &str) -> bool {
         .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
 }
 
+/// Suffix for a zone file being written before it is renamed into place.
+const STAGING_SUFFIX: &str = "bindcar-tmp";
+/// Suffix for a pre-existing zone file or journal set aside during a create.
+const BACKUP_SUFFIX: &str = "bindcar-bak";
+
+/// Zone file (and any stale journal) installed for a pending `addzone`.
+///
+/// `install` sets aside whatever file and journal already exist, then writes
+/// the new zone file atomically (temporary file plus rename, so a full disk
+/// cannot leave a truncated file). `roll_back` restores the previous state if
+/// `addzone` fails; `commit` discards the set-aside copies once it succeeds.
+struct StagedZoneFiles {
+    zone_file: PathBuf,
+    set_aside: Vec<(PathBuf, PathBuf)>,
+}
+
+impl StagedZoneFiles {
+    async fn install(zone_dir: &str, zone_name: &str, content: &str) -> std::io::Result<Self> {
+        let dir = PathBuf::from(zone_dir);
+        let zone_file = dir.join(format!("{}.zone", zone_name));
+        let journal = dir.join(format!("{}.zone.jnl", zone_name));
+
+        let mut set_aside = Vec::new();
+        for original in [&zone_file, &journal] {
+            if tokio::fs::symlink_metadata(original).await.is_err() {
+                continue;
+            }
+            let backup = sibling_with_suffix(original, BACKUP_SUFFIX);
+            if let Err(e) = tokio::fs::rename(original, &backup).await {
+                restore_set_aside(&set_aside).await;
+                return Err(e);
+            }
+            info!("Set aside {} during create", original.display());
+            set_aside.push((original.clone(), backup));
+        }
+
+        if let Err(e) = write_atomically(&zone_file, content).await {
+            restore_set_aside(&set_aside).await;
+            return Err(e);
+        }
+        info!("Wrote zone file: {}", zone_file.display());
+
+        Ok(Self {
+            zone_file,
+            set_aside,
+        })
+    }
+
+    async fn roll_back(self) {
+        if let Err(e) = tokio::fs::remove_file(&self.zone_file).await {
+            error!(
+                "Failed to remove zone file {} after a failed create: {}",
+                self.zone_file.display(),
+                e
+            );
+        }
+        restore_set_aside(&self.set_aside).await;
+    }
+
+    async fn commit(self) {
+        for (_, backup) in &self.set_aside {
+            if let Err(e) = tokio::fs::remove_file(backup).await {
+                warn!("Failed to remove {}: {}", backup.display(), e);
+            }
+        }
+    }
+}
+
+/// `path` with `.<suffix>` appended to its file name.
+fn sibling_with_suffix(path: &std::path::Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Move set-aside files back to their original names.
+async fn restore_set_aside(set_aside: &[(PathBuf, PathBuf)]) {
+    for (original, backup) in set_aside {
+        if let Err(e) = tokio::fs::rename(backup, original).await {
+            error!(
+                "Failed to restore {} from {}: {}",
+                original.display(),
+                backup.display(),
+                e
+            );
+        }
+    }
+}
+
+/// Write `content` to a new temporary file next to `target`, then rename it
+/// over `target`. The temporary file is created exclusively, so a planted
+/// file or symlink at that name is never followed, and the rename replaces a
+/// symlink at `target` instead of writing through it.
+async fn write_atomically(target: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let staging = sibling_with_suffix(target, STAGING_SUFFIX);
+    // A leftover from a crash is ours to replace (removing a symlink removes
+    // the link, not its target).
+    if tokio::fs::symlink_metadata(&staging).await.is_ok() {
+        tokio::fs::remove_file(&staging).await?;
+    }
+
+    let write = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)
+            .await?;
+        file.write_all(content.as_bytes()).await?;
+        file.sync_all().await?;
+        tokio::fs::rename(&staging, target).await
+    };
+    let result = write.await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&staging).await;
+    }
+    result
+}
+
+/// Build the zone block passed to `rndc addzone` for a create request.
+///
+/// An explicit empty `allowTransfer` renders as `allow-transfer { none; }`:
+/// an empty list asks for nobody, and dropping the directive would instead
+/// inherit BIND's default, which allows any client (BA-08). An absent list
+/// renders nothing, so the server-wide setting applies.
+///
+/// # Arguments
+/// * `request` - A create request that has already passed validation
+/// * `zone_dir` - Zone directory used for the primary zone's `file` path
+pub(crate) fn build_addzone_config(request: &CreateZoneRequest, zone_dir: &str) -> String {
+    let mut config_parts = vec![format!(r#"type {}"#, request.zone_type)];
+
+    if request.zone_type == ZONE_TYPE_PRIMARY {
+        let zone_file_full_path = format!("{}/{}.zone", zone_dir, request.zone_name);
+        config_parts.push(format!(r#"file "{}""#, zone_file_full_path));
+    }
+
+    if request.zone_type == ZONE_TYPE_SECONDARY {
+        if let Some(primaries) = &request.zone_config.primaries {
+            if !primaries.is_empty() {
+                let primaries_list = primaries
+                    .iter()
+                    .map(|s| render_ip_port_entry(s))
+                    .collect::<String>();
+                config_parts.push(format!(r#"primaries {{ {} }}"#, primaries_list));
+            }
+        }
+    }
+
+    if let Some(key_name) = &request.update_key_name {
+        config_parts.push(format!(r#"allow-update {{ key "{}"; }}"#, key_name));
+    }
+
+    if let Some(also_notify) = &request.zone_config.also_notify {
+        if !also_notify.is_empty() {
+            let notify_list = also_notify
+                .iter()
+                .map(|s| render_ip_port_entry(s))
+                .collect::<String>();
+            config_parts.push(format!(r#"also-notify {{ {} }}"#, notify_list));
+        }
+    }
+
+    if let Some(allow_transfer) = &request.zone_config.allow_transfer {
+        let transfer_list = if allow_transfer.is_empty() {
+            ACL_NONE_ENTRY.to_string()
+        } else {
+            allow_transfer
+                .iter()
+                .map(|ip| format!("{};", ip))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        config_parts.push(format!(r#"allow-transfer {{ {} }}"#, transfer_list));
+    }
+
+    if let Some(dnssec_policy) = &request.zone_config.dnssec_policy {
+        config_parts.push(format!(r#"dnssec-policy "{}""#, dnssec_policy));
+    }
+
+    if let Some(inline_signing) = request.zone_config.inline_signing {
+        config_parts.push(format!(
+            r#"inline-signing {}"#,
+            if inline_signing { "yes" } else { "no" }
+        ));
+    }
+
+    format!("{{ {}; }};", config_parts.join("; "))
+}
+
+/// ACL body that matches no client.
+const ACL_NONE_ENTRY: &str = "none;";
+
 /// Create a new zone
 ///
 /// This endpoint:
-/// 1. Generates zone file from structured configuration
-/// 2. Writes the zone file to disk
-/// 3. Executes `rndc addzone` to add the zone to BIND9
+/// 1. Validates the request
+/// 2. Takes the zone write lock and refuses with 409 if named already serves
+///    the zone, before touching any file
+/// 3. For a primary zone, writes the zone file atomically (setting aside any
+///    stale file or journal)
+/// 4. Executes `rndc addzone`; on failure the files are restored
 #[utoipa::path(
     post,
     path = "/api/v1/zones",
@@ -539,136 +737,76 @@ pub async fn create_zone(
         }
     }
 
-    // Generate zone file content from structured configuration (only for primary zones)
-    let zone_content = if request.zone_type == ZONE_TYPE_PRIMARY {
-        request.zone_config.to_zone_file()
-    } else {
-        String::new() // Secondary zones don't need zone files
-    };
+    // Serialize zone writes (BA-04) for the whole check, write, addzone
+    // sequence, so two creates of one zone cannot race past the existence
+    // check.
+    let _zone_write_guard = state.zone_write_lock.lock().await;
 
-    // Only write zone file for primary zones
-    let zone_file_name = format!("{}.zone", request.zone_name);
-    let zone_file_path = PathBuf::from(&state.zone_dir).join(&zone_file_name);
+    // Refuse before touching any file if named already serves this zone
+    // (BA-03). The old order rewrote the zone file and deleted its journal
+    // first, so a create answered 409 had already replaced the live zone's
+    // data. If named cannot be asked, nothing is touched either.
+    match state.rndc.showzone(&request.zone_name).await {
+        Ok(_) => {
+            metrics::record_zone_operation("create", false);
+            return Err(ApiError::ZoneAlreadyExists(request.zone_name.clone()));
+        }
+        Err(e) if e.to_string().contains("not found") => {}
+        Err(e) => {
+            error!(
+                "Cannot check whether zone {} exists: {}",
+                request.zone_name, e
+            );
+            metrics::record_zone_operation("create", false);
+            return Err(ApiError::RndcError(e.to_string()));
+        }
+    }
 
-    if request.zone_type == ZONE_TYPE_PRIMARY {
+    let zone_config = build_addzone_config(&request, &state.zone_dir);
+
+    // Primary zones need their file in place before addzone. Any file or
+    // journal already there is not loaded by named (checked above), so it is
+    // set aside, and restored if addzone fails.
+    let staged = if request.zone_type == ZONE_TYPE_PRIMARY {
+        let zone_content = request.zone_config.to_zone_file();
         info!(
             "Generated zone file content for {}: {} bytes",
             request.zone_name,
             zone_content.len()
         );
-
-        // Clean up any existing journal file to prevent sync issues
-        let journal_file_name = format!("{}.zone.jnl", request.zone_name);
-        let journal_file_path = PathBuf::from(&state.zone_dir).join(&journal_file_name);
-        if journal_file_path.exists() {
-            if let Err(e) = tokio::fs::remove_file(&journal_file_path).await {
-                error!(
-                    "Failed to remove old journal file {}: {}",
-                    journal_file_path.display(),
-                    e
-                );
-            } else {
-                info!("Removed old journal file: {}", journal_file_path.display());
-            }
-        }
-
-        tokio::fs::write(&zone_file_path, &zone_content)
+        let staged = StagedZoneFiles::install(&state.zone_dir, &request.zone_name, &zone_content)
             .await
             .map_err(|e| {
-                error!(
-                    "Failed to write zone file {}: {}",
-                    zone_file_path.display(),
-                    e
-                );
+                error!("Failed to write zone file for {}: {}", request.zone_name, e);
                 metrics::record_zone_operation("create", false);
                 ApiError::ZoneFileError(format!("Failed to write zone file: {}", e))
             })?;
-
-        info!("Wrote zone file: {}", zone_file_path.display());
-    }
-
-    // Build zone configuration for rndc addzone
-    let mut config_parts = vec![format!(r#"type {}"#, request.zone_type)];
-
-    // Add file path for primary zones
-    if request.zone_type == ZONE_TYPE_PRIMARY {
-        let zone_file_full_path = format!("{}/{}", state.zone_dir, zone_file_name);
-        config_parts.push(format!(r#"file "{}""#, zone_file_full_path));
-    }
-
-    // Add primaries for secondary zones
-    if request.zone_type == ZONE_TYPE_SECONDARY {
-        if let Some(primaries) = &request.zone_config.primaries {
-            if !primaries.is_empty() {
-                let primaries_list = primaries
-                    .iter()
-                    .map(|s| render_ip_port_entry(s))
-                    .collect::<String>();
-                config_parts.push(format!(r#"primaries {{ {} }}"#, primaries_list));
-            }
-        }
-    }
-
-    // Add allow-update if TSIG key is provided
-    if let Some(key_name) = &request.update_key_name {
-        config_parts.push(format!(r#"allow-update {{ key "{}"; }}"#, key_name));
-    }
-
-    // Add also-notify if secondary IPs are provided
-    if let Some(also_notify) = &request.zone_config.also_notify {
-        if !also_notify.is_empty() {
-            let notify_list = also_notify
-                .iter()
-                .map(|s| render_ip_port_entry(s))
-                .collect::<String>();
-            config_parts.push(format!(r#"also-notify {{ {} }}"#, notify_list));
-        }
-    }
-
-    // Add allow-transfer if secondary IPs are provided
-    if let Some(allow_transfer) = &request.zone_config.allow_transfer {
-        if !allow_transfer.is_empty() {
-            let transfer_list = allow_transfer
-                .iter()
-                .map(|ip| format!("{}; ", ip))
-                .collect::<String>();
-            config_parts.push(format!(r#"allow-transfer {{ {} }}"#, transfer_list));
-        }
-    }
-
-    // Add DNSSEC policy if specified (BIND9 9.16+)
-    if let Some(dnssec_policy) = &request.zone_config.dnssec_policy {
-        config_parts.push(format!(r#"dnssec-policy "{}""#, dnssec_policy));
-    }
-
-    // Add inline-signing if specified (required for DNSSEC with dynamic zones)
-    if let Some(inline_signing) = request.zone_config.inline_signing {
-        config_parts.push(format!(
-            r#"inline-signing {}"#,
-            if inline_signing { "yes" } else { "no" }
-        ));
-    }
-
-    // Join all parts into final configuration
-    let zone_config = format!("{{ {}; }};", config_parts.join("; "));
+        Some(staged)
+    } else {
+        None
+    };
 
     // Execute rndc addzone
-    let output = state
-        .rndc
-        .addzone(&request.zone_name, &zone_config)
-        .await
-        .map_err(|e| {
+    let output = match state.rndc.addzone(&request.zone_name, &zone_config).await {
+        Ok(output) => output,
+        Err(e) => {
             error!("RNDC addzone failed for {}: {}", request.zone_name, e);
             metrics::record_zone_operation("create", false);
-
-            // Check if zone already exists
+            if let Some(staged) = staged {
+                staged.roll_back().await;
+            }
             let error_msg = e.to_string();
-            if error_msg.contains("already exists") {
+            return Err(if error_msg.contains("already exists") {
                 ApiError::ZoneAlreadyExists(request.zone_name.clone())
             } else {
                 ApiError::RndcError(error_msg)
-            }
-        })?;
+            });
+        }
+    };
+
+    if let Some(staged) = staged {
+        staged.commit().await;
+    }
 
     info!("Zone {} created successfully", request.zone_name);
     metrics::record_zone_operation("create", true);
@@ -681,6 +819,89 @@ pub async fn create_zone(
             details: Some(output),
         }),
     ))
+}
+
+/// `raw_options` keys for the ACLs a PATCH can set. When the current config
+/// holds one of these in a form the typed model cannot represent (network
+/// prefix, negation, named ACL), the parser keeps it verbatim under this key.
+const RAW_ALSO_NOTIFY: &str = "also-notify";
+const RAW_ALLOW_TRANSFER: &str = "allow-transfer";
+const RAW_ALLOW_UPDATE: &str = "allow-update";
+/// Verbatim ACL that matches no client.
+const ACL_NONE_BLOCK: &str = "{ none; }";
+
+/// Parse a list of addresses from a PATCH field.
+fn parse_patch_addresses(
+    field: &str,
+    values: &[String],
+) -> Result<Vec<std::net::IpAddr>, ApiError> {
+    values
+        .iter()
+        .map(|value| value.parse())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| ApiError::InvalidRequest(format!("Invalid IP address in {}: {}", field, e)))
+}
+
+/// Apply the ACL fields of a PATCH to a zone config read from `showzone`.
+///
+/// Only the fields present in the request change; every other directive,
+/// including ACLs kept verbatim because the typed model cannot represent them,
+/// is written back unchanged (BA-05). A field that is set replaces any
+/// verbatim form of the same directive, so it is never emitted twice.
+///
+/// An empty `allowTransfer` renders `allow-transfer { none; }`: removing the
+/// directive would inherit BIND's default, which allows any client (BA-08).
+/// An empty `alsoNotify` or `allowUpdate` removes the directive, whose BIND
+/// defaults are "notify nobody extra" and "accept no updates".
+///
+/// # Arguments
+/// * `zone_config` - Config parsed from `rndc showzone`, updated in place
+/// * `also_notify`, `allow_transfer`, `allow_update` - Request fields
+///
+/// # Errors
+/// Returns `ApiError::InvalidRequest` if any address does not parse. The
+/// config is left unchanged in that case.
+pub(crate) fn apply_acl_request(
+    zone_config: &mut crate::rndc_types::ZoneConfig,
+    also_notify: Option<&[String]>,
+    allow_transfer: Option<&[String]>,
+    allow_update: Option<&[String]>,
+) -> Result<(), ApiError> {
+    // Parse everything before changing anything.
+    let also_notify = also_notify
+        .map(|v| parse_patch_addresses("also-notify", v))
+        .transpose()?;
+    let allow_transfer = allow_transfer
+        .map(|v| parse_patch_addresses("allow-transfer", v))
+        .transpose()?;
+    let allow_update = allow_update
+        .map(|v| parse_patch_addresses("allow-update", v))
+        .transpose()?;
+
+    if let Some(addrs) = also_notify {
+        zone_config.raw_options.remove(RAW_ALSO_NOTIFY);
+        zone_config.also_notify = (!addrs.is_empty()).then_some(addrs);
+    }
+
+    if let Some(addrs) = allow_transfer {
+        zone_config.raw_options.remove(RAW_ALLOW_TRANSFER);
+        if addrs.is_empty() {
+            zone_config.allow_transfer = None;
+            zone_config
+                .raw_options
+                .insert(RAW_ALLOW_TRANSFER.to_string(), ACL_NONE_BLOCK.to_string());
+        } else {
+            zone_config.allow_transfer = Some(addrs);
+        }
+    }
+
+    if let Some(addrs) = allow_update {
+        zone_config.raw_options.remove(RAW_ALLOW_UPDATE);
+        zone_config.allow_update_raw = None;
+        zone_config.allow_update = (!addrs.is_empty()).then_some(addrs);
+    }
+
+    Ok(())
 }
 
 /// Delete a zone
@@ -724,6 +945,9 @@ pub async fn delete_zone(
         metrics::record_zone_operation("delete", false);
         return Err(e);
     }
+
+    // Serialize with create and PATCH (BA-04).
+    let _zone_write_guard = state.zone_write_lock.lock().await;
 
     // Execute rndc delzone
     let output = state.rndc.delzone(&zone_name).await.map_err(|e| {
@@ -1532,6 +1756,12 @@ pub async fn modify_zone(
         }
     }
 
+    // Serialize the whole read-modify-write (showzone, modzone, reconfig)
+    // with every other zone write. Without it, two concurrent PATCHes each
+    // read the old config and the second modzone silently undoes the first
+    // (BA-04, ADR-0001).
+    let _zone_write_guard = state.zone_write_lock.lock().await;
+
     // Check if zone exists by checking for zone file or querying status
     let zone_file_name = format!("{}.zone", zone_name);
     let zone_file_path = PathBuf::from(&state.zone_dir).join(&zone_file_name);
@@ -1581,64 +1811,15 @@ pub async fn modify_zone(
     );
 
     // Update the configuration with new values from the request
-    if let Some(also_notify) = &request.also_notify {
-        // Convert string IPs to IpAddr
-        let ip_addrs: Result<Vec<std::net::IpAddr>, _> =
-            also_notify.iter().map(|s| s.parse()).collect();
-
-        match ip_addrs {
-            Ok(addrs) => {
-                zone_config.also_notify = if addrs.is_empty() { None } else { Some(addrs) };
-            }
-            Err(e) => {
-                metrics::record_zone_operation("modify", false);
-                return Err(ApiError::InvalidRequest(format!(
-                    "Invalid IP address in also-notify: {}",
-                    e
-                )));
-            }
-        }
-    }
-
-    if let Some(allow_transfer) = &request.allow_transfer {
-        // Convert string IPs to IpAddr
-        let ip_addrs: Result<Vec<std::net::IpAddr>, _> =
-            allow_transfer.iter().map(|s| s.parse()).collect();
-
-        match ip_addrs {
-            Ok(addrs) => {
-                zone_config.allow_transfer = if addrs.is_empty() { None } else { Some(addrs) };
-            }
-            Err(e) => {
-                metrics::record_zone_operation("modify", false);
-                return Err(ApiError::InvalidRequest(format!(
-                    "Invalid IP address in allow-transfer: {}",
-                    e
-                )));
-            }
-        }
-    }
-
-    if let Some(allow_update) = &request.allow_update {
-        // Convert string IPs to IpAddr
-        let ip_addrs: Result<Vec<std::net::IpAddr>, _> =
-            allow_update.iter().map(|s| s.parse()).collect();
-
-        match ip_addrs {
-            Ok(addrs) => {
-                zone_config.allow_update = if addrs.is_empty() { None } else { Some(addrs) };
-                // Clear the raw directive since we're setting explicit IPs
-                zone_config.allow_update_raw = None;
-            }
-            Err(e) => {
-                metrics::record_zone_operation("modify", false);
-                return Err(ApiError::InvalidRequest(format!(
-                    "Invalid IP address in allow-update: {}",
-                    e
-                )));
-            }
-        }
-    }
+    apply_acl_request(
+        &mut zone_config,
+        request.also_notify.as_deref(),
+        request.allow_transfer.as_deref(),
+        request.allow_update.as_deref(),
+    )
+    .inspect_err(|_| {
+        metrics::record_zone_operation("modify", false);
+    })?;
 
     // DNSSEC transitions (ADR-0001). Removing the policy is only permitted
     // once the zone no longer serves DNSKEY records, so fetch the running
