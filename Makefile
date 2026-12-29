@@ -148,10 +148,13 @@ CI_E2E_KIND_CLUSTER ?= bindcar-e2e
 E2E_IMAGE ?= bindcar:ci-e2e
 E2E_DIST ?= dist
 
+# Built with --provenance=false --sbom=false: an attestation manifest in the
+# image index breaks kind's ctr import ("mismatched image rootfs and manifest
+# layers"), see the kind-e2e.sh image build.
 .PHONY: e2e-image
 e2e-image: ## Build the e2e image (Dockerfile.chef) once; package image tarball + musl binary into dist/ for the suite jobs
 	mkdir -p $(E2E_DIST)
-	docker build -f docker/Dockerfile.chef -t $(E2E_IMAGE) .
+	docker build --provenance=false --sbom=false -f docker/Dockerfile.chef -t $(E2E_IMAGE) .
 	docker save $(E2E_IMAGE) -o $(E2E_DIST)/bindcar-e2e-image.tar
 	docker rm -f bindcar-e2e-extract 2>/dev/null || true
 	docker create --name bindcar-e2e-extract $(E2E_IMAGE)

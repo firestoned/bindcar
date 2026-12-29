@@ -136,7 +136,10 @@ if [[ "${SKIP_IMAGE_BUILD:-false}" != "true" ]]; then
   # platform. Dockerfile.local just COPYs the HOST binary, which on macOS is a
   # Darwin Mach-O executable -> 'exec format error' in the Linux kind node.
   # Dockerfile.chef builds a statically-linked musl binary for the node arch.
-  docker build -f docker/Dockerfile.chef -t "$BINDCAR_IMAGE" .
+  # No attestations: BuildKit adds a provenance manifest (platform
+  # unknown/unknown) by default, and kind's `ctr images import --all-platforms`
+  # fails on it with "mismatched image rootfs and manifest layers".
+  docker build --provenance=false --sbom=false -f docker/Dockerfile.chef -t "$BINDCAR_IMAGE" .
 else
   log "[1/10] SKIP_IMAGE_BUILD=true — reusing pre-built image $BINDCAR_IMAGE"
 fi
