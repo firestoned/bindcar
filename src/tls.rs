@@ -20,6 +20,16 @@
 //! | `--tls-cert` | `BIND_TLS_CERT` | PEM certificate chain, leaf first |
 //! | `--tls-key` | `BIND_TLS_KEY` | PEM private key (PKCS#8, PKCS#1 or SEC1) |
 //! | `--tls-client-ca` | `BIND_TLS_CLIENT_CA` | PEM CA bundle; presence turns on mTLS |
+//! | `--tls-key-exchange` | `BIND_TLS_KEY_EXCHANGE` | `pqc-only` (default) or `pqc-preferred` |
+//!
+//! # Key exchange (ADR-0003)
+//!
+//! By default the listener is **PQC-only**: TLS 1.3 with a hybrid ML-KEM key
+//! exchange ([`PQC_KX_GROUPS`]), and nothing else. A client that offers only
+//! classical groups, or only TLS 1.2, fails the handshake: its session could
+//! be recorded now and decrypted once a quantum computer exists.
+//! `pqc-preferred` is the opt-out for such clients: hybrid first, classical
+//! ECDHE and TLS 1.2 as fallbacks (the behavior of ADR-0002).
 //!
 //! # Fail-closed rules
 //!
@@ -141,10 +151,12 @@ pub enum TlsError {
         message: String,
     },
 
-    /// The crypto provider cannot serve the default TLS protocol versions.
-    #[error("TLS crypto provider is unusable: {message}")]
-    Provider {
-        /// Why rustls rejected the provider.
+    /// rustls rejected the protocol versions for the chosen key exchange mode.
+    #[error("TLS key exchange mode {mode} could not be configured: {message}")]
+    KeyExchangeConfig {
+        /// The configured mode.
+        mode: TlsKeyExchange,
+        /// Why rustls rejected it.
         message: String,
     },
 
@@ -167,6 +179,64 @@ pub enum TlsError {
     },
 }
 
+/// Which key exchanges the TLS listener accepts (ADR-0003).
+///
+/// Parsed from `--tls-key-exchange` / `BIND_TLS_KEY_EXCHANGE`, case- and
+/// whitespace-insensitively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TlsKeyExchange {
+    /// TLS 1.3 with a hybrid ML-KEM group only; classical clients are refused.
+    #[default]
+    PqcOnly,
+    /// Hybrid ML-KEM preferred, classical ECDHE and TLS 1.2 accepted as
+    /// fallbacks, for clients without ML-KEM support.
+    PqcPreferred,
+}
+
+/// The `pqc-only` spelling of [`TlsKeyExchange::PqcOnly`].
+const KEY_EXCHANGE_PQC_ONLY: &str = "pqc-only";
+/// The `pqc-preferred` spelling of [`TlsKeyExchange::PqcPreferred`].
+const KEY_EXCHANGE_PQC_PREFERRED: &str = "pqc-preferred";
+
+impl std::fmt::Display for TlsKeyExchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PqcOnly => KEY_EXCHANGE_PQC_ONLY,
+            Self::PqcPreferred => KEY_EXCHANGE_PQC_PREFERRED,
+        })
+    }
+}
+
+impl std::str::FromStr for TlsKeyExchange {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let normalized = value.trim().to_ascii_lowercase();
+        if normalized == KEY_EXCHANGE_PQC_ONLY {
+            return Ok(Self::PqcOnly);
+        }
+        if normalized == KEY_EXCHANGE_PQC_PREFERRED {
+            return Ok(Self::PqcPreferred);
+        }
+        Err(format!(
+            "unknown TLS key exchange mode {value:?}: expected \"{KEY_EXCHANGE_PQC_ONLY}\" or \"{KEY_EXCHANGE_PQC_PREFERRED}\""
+        ))
+    }
+}
+
+/// The key exchange groups a PQC-only listener offers, preferred first.
+///
+/// Both are hybrids (draft-ietf-tls-ecdhe-mlkem): ML-KEM-768 combined with a
+/// classical ECDH share, so the session stays secure if either half holds.
+/// `X25519MLKEM768` is what browsers, OpenSSL 3.5+, Go 1.24+ and aws-lc-rs
+/// clients offer by default; `secp256r1MLKEM768` serves clients limited to
+/// NIST curves.
+#[cfg(feature = "tls")]
+pub static PQC_KX_GROUPS: [&dyn rustls::crypto::SupportedKxGroup; 2] = [
+    rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+    rustls::crypto::aws_lc_rs::kx_group::SECP256R1MLKEM768,
+];
+
 /// A resolved, syntactically valid TLS configuration.
 ///
 /// Holding one of these means the operator asked for TLS and the combination of
@@ -180,6 +250,8 @@ pub struct TlsSettings {
     pub key_path: String,
     /// Path to a PEM CA bundle used to verify client certificates, when mTLS is on.
     pub client_ca_path: Option<String>,
+    /// Which key exchanges the listener accepts; PQC-only unless overridden.
+    pub key_exchange: TlsKeyExchange,
 }
 
 impl TlsSettings {
@@ -187,6 +259,16 @@ impl TlsSettings {
     #[must_use]
     pub fn requires_client_auth(&self) -> bool {
         self.client_ca_path.is_some()
+    }
+
+    /// Return these settings with the given key exchange mode.
+    ///
+    /// # Arguments
+    /// * `key_exchange` - the mode from `--tls-key-exchange` / `BIND_TLS_KEY_EXCHANGE`
+    #[must_use]
+    pub fn with_key_exchange(mut self, key_exchange: TlsKeyExchange) -> Self {
+        self.key_exchange = key_exchange;
+        self
     }
 }
 
@@ -244,6 +326,7 @@ pub fn resolve_tls_settings(
         cert_path,
         key_path,
         client_ca_path,
+        key_exchange: TlsKeyExchange::default(),
     }))
 }
 
@@ -299,6 +382,62 @@ pub(crate) fn build_client_verifier(
         })
 }
 
+/// The rustls crypto provider for a key exchange mode: the process provider
+/// ([`server_crypto_provider`], aws-lc-rs), with its key exchange groups
+/// narrowed to [`PQC_KX_GROUPS`] for PQC-only.
+///
+/// # Arguments
+/// * `key_exchange` - the configured mode
+#[cfg(feature = "tls")]
+#[must_use]
+pub fn crypto_provider_for(key_exchange: TlsKeyExchange) -> Arc<rustls::crypto::CryptoProvider> {
+    let provider = server_crypto_provider();
+    if key_exchange == TlsKeyExchange::PqcPreferred {
+        return provider;
+    }
+    Arc::new(rustls::crypto::CryptoProvider {
+        kx_groups: PQC_KX_GROUPS.to_vec(),
+        ..(*provider).clone()
+    })
+}
+
+/// Start a [`ServerConfig`] builder with an explicit provider and the
+/// protocol versions for `key_exchange`: TLS 1.3 only for PQC-only (TLS 1.2
+/// has no ML-KEM group), the safe defaults (1.2 and 1.3) otherwise.
+#[cfg(feature = "tls")]
+fn server_config_builder(
+    key_exchange: TlsKeyExchange,
+) -> Result<rustls::ConfigBuilder<ServerConfig, rustls::WantsVerifier>, TlsError> {
+    let builder = ServerConfig::builder_with_provider(crypto_provider_for(key_exchange));
+    let versioned = match key_exchange {
+        TlsKeyExchange::PqcOnly => builder.with_protocol_versions(&[&rustls::version::TLS13]),
+        TlsKeyExchange::PqcPreferred => builder.with_safe_default_protocol_versions(),
+    };
+    versioned.map_err(|e| TlsError::KeyExchangeConfig {
+        mode: key_exchange,
+        message: e.to_string(),
+    })
+}
+
+/// Whether a failed handshake means the client shares no key exchange group or
+/// protocol version with this listener, as when a classical-only client meets
+/// a PQC-only listener.
+///
+/// The accept loop logs these at `warn`, with the opt-out named, rather than
+/// at `debug` with the routine failures (probes, disconnects, bad client
+/// certificates): a refused client is a configuration mismatch an operator
+/// has to act on.
+///
+/// # Arguments
+/// * `err` - the error returned by `TlsAcceptor::accept`
+#[cfg(feature = "tls")]
+#[must_use]
+pub fn is_client_incompatible(err: &std::io::Error) -> bool {
+    err.get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|e| matches!(e, rustls::Error::PeerIncompatible(_)))
+}
+
 #[cfg(feature = "tls")]
 /// Build the [`rustls::ServerConfig`] for the API listener.
 ///
@@ -312,9 +451,8 @@ pub(crate) fn build_client_verifier(
 /// # Errors
 /// Returns [`TlsError::CertRead`], [`TlsError::KeyRead`], [`TlsError::KeyParse`],
 /// [`TlsError::ClientCaRead`] or [`TlsError::ClientCaInvalid`] depending on which
-/// piece of material failed to load, or [`TlsError::Provider`] if the crypto
-/// provider cannot serve the default protocol versions. All are fatal at
-/// startup.
+/// piece of material failed to load, and [`TlsError::KeyExchangeConfig`] if
+/// rustls rejects the key exchange mode. All are fatal at startup.
 pub fn build_server_config(settings: &TlsSettings) -> Result<ServerConfig, TlsError> {
     let certs = CertificateDer::pem_file_iter(&settings.cert_path)
         .map_err(|e| TlsError::CertRead {
@@ -332,11 +470,7 @@ pub fn build_server_config(settings: &TlsSettings) -> Result<ServerConfig, TlsEr
         reason: e.to_string(),
     })?;
 
-    let builder = ServerConfig::builder_with_provider(server_crypto_provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| TlsError::Provider {
-            message: e.to_string(),
-        })?;
+    let builder = server_config_builder(settings.key_exchange)?;
 
     let mut config = match &settings.client_ca_path {
         Some(ca_path) => builder

@@ -497,7 +497,7 @@ fn test_reload_interval_zero_disables_reloading() {
 // cannot turn a key-exchange regression into a flaky verifier failure.
 // ---------------------------------------------------------------------------
 
-use crate::tls::{ensure_crypto_provider, TlsSettings};
+use crate::tls::{ensure_crypto_provider, TlsKeyExchange, TlsSettings, PQC_KX_GROUPS};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{aws_lc_rs, CryptoProvider, SupportedKxGroup};
 use rustls::{ClientConfig, NamedGroup, ProtocolVersion, SignatureScheme};
@@ -574,12 +574,17 @@ fn restricted_client_config(
         .with_no_client_auth()
 }
 
+type ClientStream = tokio_rustls::client::TlsStream<tokio::io::DuplexStream>;
+
 /// Handshake `client_config` against the server config built from the test
-/// certificate, over an in-memory duplex pipe. Returns the client-side
-/// stream with the completed connection state.
-async fn handshake(
+/// certificate in `key_exchange` mode, over an in-memory duplex pipe.
+///
+/// Returns the client-side stream when both sides complete the handshake, or
+/// the server-side error when the server refuses it.
+async fn try_handshake(
     client_config: ClientConfig,
-) -> tokio_rustls::client::TlsStream<tokio::io::DuplexStream> {
+    key_exchange: TlsKeyExchange,
+) -> Result<ClientStream, String> {
     const PIPE_CAPACITY_BYTES: usize = 16 * 1024;
 
     let cert = pem_file(TEST_CERT_PEM);
@@ -588,6 +593,7 @@ async fn handshake(
         cert_path: path_of(&cert),
         key_path: path_of(&key),
         client_ca_path: None,
+        key_exchange,
     };
     let server_config = build_server_config(&settings).expect("server config");
 
@@ -597,16 +603,95 @@ async fn handshake(
 
     let server = tokio::spawn(async move { acceptor.accept(server_io).await });
     let server_name = ServerName::try_from("localhost").expect("server name");
-    let client = connector
-        .connect(server_name, client_io)
-        .await
-        .expect("client handshake");
-    server
-        .await
-        .expect("server task")
-        .expect("server handshake");
-    client
+    let client = connector.connect(server_name, client_io).await;
+    let server = server.await.expect("server task");
+    match (client, server) {
+        (Ok(client), Ok(_)) => Ok(client),
+        (_, Err(e)) => Err(e.to_string()),
+        (Err(e), Ok(_)) => Err(format!("client failed after server accepted: {e}")),
+    }
 }
+
+/// [`try_handshake`] for cases that must succeed.
+async fn handshake(client_config: ClientConfig, key_exchange: TlsKeyExchange) -> ClientStream {
+    try_handshake(client_config, key_exchange)
+        .await
+        .expect("handshake")
+}
+
+/// The negotiated key exchange group of a completed handshake.
+fn negotiated_group(stream: &ClientStream) -> Option<NamedGroup> {
+    let (_, conn) = stream.get_ref();
+    conn.negotiated_key_exchange_group().map(|g| g.name())
+}
+
+// --- Key exchange mode: parsing and default --------------------------------
+
+/// PQC-only is the default: a listener configured with just a certificate and
+/// key must not accept a classical key exchange.
+#[test]
+fn test_default_key_exchange_is_pqc_only() {
+    assert_eq!(TlsKeyExchange::default(), TlsKeyExchange::PqcOnly);
+    let settings = resolve_tls_settings(Some("/c.pem".into()), Some("/k.pem".into()), None)
+        .expect("valid")
+        .expect("tls on");
+    assert_eq!(settings.key_exchange, TlsKeyExchange::PqcOnly);
+}
+
+#[test]
+fn test_with_key_exchange_overrides_the_default() {
+    let settings = resolve_tls_settings(Some("/c.pem".into()), Some("/k.pem".into()), None)
+        .expect("valid")
+        .expect("tls on")
+        .with_key_exchange(TlsKeyExchange::PqcPreferred);
+    assert_eq!(settings.key_exchange, TlsKeyExchange::PqcPreferred);
+}
+
+#[test]
+fn test_key_exchange_parses_both_modes_and_round_trips() {
+    for (text, mode) in [
+        ("pqc-only", TlsKeyExchange::PqcOnly),
+        ("pqc-preferred", TlsKeyExchange::PqcPreferred),
+    ] {
+        assert_eq!(text.parse::<TlsKeyExchange>().expect(text), mode);
+        assert_eq!(mode.to_string(), text);
+    }
+    assert_eq!(
+        " PQC-Only "
+            .parse::<TlsKeyExchange>()
+            .expect("case and space"),
+        TlsKeyExchange::PqcOnly
+    );
+}
+
+#[test]
+fn test_key_exchange_rejects_unknown_mode() {
+    for bad in ["", "classical", "hybrid", "pqc"] {
+        assert!(
+            bad.parse::<TlsKeyExchange>().is_err(),
+            "{bad:?} must not parse"
+        );
+    }
+}
+
+/// Every group PQC-only offers carries ML-KEM; no classical-only group.
+#[test]
+fn test_pqc_groups_all_carry_ml_kem() {
+    let names: Vec<NamedGroup> = PQC_KX_GROUPS.iter().map(|g| g.name()).collect();
+    assert!(names.contains(&NamedGroup::X25519MLKEM768), "{names:?}");
+    for classical in [
+        NamedGroup::X25519,
+        NamedGroup::secp256r1,
+        NamedGroup::secp384r1,
+    ] {
+        assert!(
+            !names.contains(&classical),
+            "{classical:?} offered: {names:?}"
+        );
+    }
+}
+
+// --- PQC-only (the default) -------------------------------------------------
 
 /// A PQC-capable client must negotiate the hybrid group. This is the
 /// harvest-now-decrypt-later remediation: roadmap 09's stop condition.
@@ -616,46 +701,149 @@ async fn test_pqc_client_negotiates_hybrid_key_exchange() {
         vec![aws_lc_rs::kx_group::X25519MLKEM768],
         rustls::DEFAULT_VERSIONS,
     );
-    let stream = handshake(config).await;
+    let stream = handshake(config, TlsKeyExchange::PqcOnly).await;
+    assert_eq!(negotiated_group(&stream), Some(NamedGroup::X25519MLKEM768));
     let (_, conn) = stream.get_ref();
+    assert_eq!(conn.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+}
+
+/// The NIST-curve hybrid is accepted too, for clients restricted to
+/// FIPS-approved classical components.
+#[tokio::test]
+async fn test_pqc_only_accepts_secp256r1_hybrid() {
+    let config = restricted_client_config(
+        vec![aws_lc_rs::kx_group::SECP256R1MLKEM768],
+        rustls::DEFAULT_VERSIONS,
+    );
+    let stream = handshake(config, TlsKeyExchange::PqcOnly).await;
     assert_eq!(
-        conn.negotiated_key_exchange_group().map(|g| g.name()),
-        Some(NamedGroup::X25519MLKEM768),
-        "server must accept the hybrid PQC group"
+        negotiated_group(&stream),
+        Some(NamedGroup::secp256r1MLKEM768)
     );
 }
 
-/// A classical-only client must still complete the handshake on X25519:
-/// enabling the hybrid group is not allowed to break any existing client.
+/// A client offering both picks the hybrid, as a default-configured
+/// aws-lc-rs or Go 1.24+ client does.
 #[tokio::test]
-async fn test_classical_client_falls_back_to_x25519() {
+async fn test_pqc_only_with_default_client_groups_negotiates_hybrid() {
+    let config = restricted_client_config(
+        aws_lc_rs::DEFAULT_KX_GROUPS.to_vec(),
+        rustls::DEFAULT_VERSIONS,
+    );
+    let stream = handshake(config, TlsKeyExchange::PqcOnly).await;
+    assert_eq!(negotiated_group(&stream), Some(NamedGroup::X25519MLKEM768));
+}
+
+/// A classical-only client (such as a ring-backed rustls client) is refused:
+/// its session would be harvestable.
+#[tokio::test]
+async fn test_pqc_only_refuses_classical_client() {
     let config =
         restricted_client_config(vec![aws_lc_rs::kx_group::X25519], rustls::DEFAULT_VERSIONS);
-    let stream = handshake(config).await;
-    let (_, conn) = stream.get_ref();
-    assert_eq!(
-        conn.negotiated_key_exchange_group().map(|g| g.name()),
-        Some(NamedGroup::X25519),
-        "classical clients must be unaffected"
+    let err = try_handshake(config, TlsKeyExchange::PqcOnly)
+        .await
+        .expect_err("classical key exchange must be refused");
+    assert!(
+        err.to_lowercase().contains("kx") || err.to_lowercase().contains("group"),
+        "server error should name the key exchange: {err}"
     );
 }
 
-/// TLS 1.2 remains supported and unchanged (the hybrid group is TLS 1.3
-/// only, so a 1.2 client lands on classical ECDHE).
+/// TLS 1.2 has no ML-KEM group, so PQC-only refuses it outright.
 #[tokio::test]
-async fn test_tls12_client_handshake_is_unchanged() {
+async fn test_pqc_only_refuses_tls12_client() {
     let config = restricted_client_config(
         aws_lc_rs::DEFAULT_KX_GROUPS.to_vec(),
         &[&rustls::version::TLS12],
     );
-    let stream = handshake(config).await;
+    assert!(try_handshake(config, TlsKeyExchange::PqcOnly)
+        .await
+        .is_err());
+}
+
+// --- PQC-preferred (opt-out for classical clients) --------------------------
+
+/// The opt-out still prefers the hybrid group with a capable client.
+#[tokio::test]
+async fn test_pqc_preferred_negotiates_hybrid_with_capable_client() {
+    let config = restricted_client_config(
+        aws_lc_rs::DEFAULT_KX_GROUPS.to_vec(),
+        rustls::DEFAULT_VERSIONS,
+    );
+    let stream = handshake(config, TlsKeyExchange::PqcPreferred).await;
+    assert_eq!(negotiated_group(&stream), Some(NamedGroup::X25519MLKEM768));
+}
+
+/// Under the opt-out a classical-only client falls back to X25519.
+#[tokio::test]
+async fn test_pqc_preferred_classical_client_falls_back_to_x25519() {
+    let config =
+        restricted_client_config(vec![aws_lc_rs::kx_group::X25519], rustls::DEFAULT_VERSIONS);
+    let stream = handshake(config, TlsKeyExchange::PqcPreferred).await;
+    assert_eq!(negotiated_group(&stream), Some(NamedGroup::X25519));
+}
+
+/// Under the opt-out TLS 1.2 still works, on classical ECDHE.
+#[tokio::test]
+async fn test_pqc_preferred_tls12_client_handshake_is_unchanged() {
+    let config = restricted_client_config(
+        aws_lc_rs::DEFAULT_KX_GROUPS.to_vec(),
+        &[&rustls::version::TLS12],
+    );
+    let stream = handshake(config, TlsKeyExchange::PqcPreferred).await;
     let (_, conn) = stream.get_ref();
     assert_eq!(conn.protocol_version(), Some(ProtocolVersion::TLSv1_2));
-    assert_ne!(
-        conn.negotiated_key_exchange_group().map(|g| g.name()),
-        Some(NamedGroup::X25519MLKEM768),
-        "the hybrid group must not be offered below TLS 1.3"
+    assert_ne!(negotiated_group(&stream), Some(NamedGroup::X25519MLKEM768));
+}
+
+// --- Refusal classification for the accept loop's log level -----------------
+
+use crate::tls::is_client_incompatible;
+
+/// tokio-rustls surfaces a rustls error as an `io::Error` wrapping it; a
+/// client without a shared group or protocol version is "incompatible".
+#[test]
+fn test_no_shared_group_is_client_incompatible() {
+    let err = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        rustls::Error::PeerIncompatible(rustls::PeerIncompatible::NoKxGroupsInCommon),
     );
+    assert!(is_client_incompatible(&err));
+}
+
+/// Ordinary failures (a disconnect, a bad certificate) stay routine.
+#[test]
+fn test_other_handshake_failures_are_not_client_incompatible() {
+    let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+    assert!(!is_client_incompatible(&reset));
+    let bad_cert = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+    );
+    assert!(!is_client_incompatible(&bad_cert));
+}
+
+/// End to end: the server-side error from a refused classical client is
+/// classified as incompatible, so the accept loop warns about it.
+#[tokio::test]
+async fn test_refused_classical_client_error_is_client_incompatible() {
+    const PIPE_CAPACITY_BYTES: usize = 16 * 1024;
+    let cert = pem_file(TEST_CERT_PEM);
+    let key = pem_file(TEST_KEY_PEM);
+    let settings = resolve_tls_settings(Some(path_of(&cert)), Some(path_of(&key)), None)
+        .expect("valid")
+        .expect("tls on");
+    let acceptor =
+        tokio_rustls::TlsAcceptor::from(Arc::new(build_server_config(&settings).expect("cfg")));
+    let client =
+        restricted_client_config(vec![aws_lc_rs::kx_group::X25519], rustls::DEFAULT_VERSIONS);
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+    let (client_io, server_io) = tokio::io::duplex(PIPE_CAPACITY_BYTES);
+    let server = tokio::spawn(async move { acceptor.accept(server_io).await });
+    let name = ServerName::try_from("localhost").expect("server name");
+    let _ = connector.connect(name, client_io).await;
+    let err = server.await.expect("server task").expect_err("refused");
+    assert!(is_client_incompatible(&err), "{err}");
 }
 
 /// rustls 0.23.49 deprecates the implicit-provider builders, so the listener

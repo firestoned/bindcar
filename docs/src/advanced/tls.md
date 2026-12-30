@@ -297,7 +297,8 @@ kubelet, a debug port-forward, or a caller outside the mesh.
 
 ## Protocol details
 
-- **TLS versions:** 1.2 and 1.3, via [rustls](https://github.com/rustls/rustls).
+- **TLS versions:** 1.3 only by default (PQC-only); 1.2 and 1.3 under
+  `pqc-preferred`. Via [rustls](https://github.com/rustls/rustls).
   SSLv3, TLS 1.0 and TLS 1.1 are not implemented and cannot be enabled.
 - **ALPN:** advertises `h2` then `http/1.1`; HTTP/2 and HTTP/1.1 are both served.
 - **Crypto provider:** `aws-lc-rs`, installed process-wide at startup so the
@@ -306,24 +307,57 @@ kubelet, a debug port-forward, or a caller outside the mesh.
 
 ## Post-quantum key exchange
 
-The listener offers the hybrid post-quantum key agreement `X25519MLKEM768`
-(X25519 combined with FIPS 203 ML-KEM-768) as its most preferred TLS 1.3
-group. No flag is needed and none exists: a hybrid group is at least as
-strong as its classical half, so there is no reason to turn it off.
+By default the listener is **PQC-only** (ADR-0003): it accepts TLS 1.3 with a
+hybrid post-quantum key agreement and nothing else. The offered groups, most
+preferred first:
 
-- A PQC-capable client (Chrome, Firefox, Go 1.24+, OpenSSL 3.5+, rustls with
-  `aws-lc-rs`) negotiates `X25519MLKEM768`. The session's confidentiality
-  then does not depend on classical elliptic-curve assumptions, which
-  defeats harvest-now-decrypt-later recording of API traffic.
-- A classical-only client negotiates exactly what it negotiates today
-  (X25519 or another classical group); nothing breaks.
-- TLS 1.2 has no hybrid groups and is unchanged.
+- `X25519MLKEM768`: X25519 combined with FIPS 203 ML-KEM-768
+- `secp256r1MLKEM768`: P-256 combined with ML-KEM-768, for clients limited
+  to NIST curves
 
-Verify with an ML-KEM-capable OpenSSL:
+Both are hybrids, so a session stays confidential if either the classical or
+the post-quantum half holds. A recorded API session cannot be decrypted later
+by a quantum computer (harvest-now-decrypt-later).
+
+| Client | PQC-only (default) | `pqc-preferred` |
+|---|---|---|
+| Chrome, Firefox, OpenSSL 3.5+, Go 1.24+ (kubelet, `kubectl`), rustls on `aws-lc-rs` | Hybrid ML-KEM | Hybrid ML-KEM |
+| OpenSSL 3.0 to 3.4, rustls on `ring`, older Go | **Refused** | Classical X25519 / ECDHE |
+| TLS 1.2 only | **Refused** | Classical ECDHE |
+
+A refused client fails at the handshake. bindcar logs it at `warn`, naming
+the opt-out:
+
+```text
+WARN TLS handshake with 10.0.0.12:51234 refused: peer is incompatible: NoKxGroupsInCommon; ...
+```
+
+### Opting out for classical clients
+
+Set `BIND_TLS_KEY_EXCHANGE=pqc-preferred` (or `--tls-key-exchange
+pqc-preferred`) when a client cannot do ML-KEM yet. The listener then prefers
+the hybrid group and falls back to classical ECDHE and TLS 1.2, and bindcar
+logs a startup warning that classical sessions remain harvestable.
+
+!!! warning "bindy"
+    bindy's bindcar client is rustls on the `ring` provider, which has no
+    ML-KEM. Until bindy's client moves to `aws-lc-rs`, a TLS-enabled bindy
+    needs `BIND_TLS_KEY_EXCHANGE=pqc-preferred` on the bindcar sidecar.
+
+### Verifying
+
+With an ML-KEM-capable OpenSSL:
 
 ```bash
 openssl s_client -connect <host>:8443 -groups X25519MLKEM768 </dev/null \
   | grep 'Negotiated TLS1.3 group'
+```
+
+With any OpenSSL, a classical-only handshake must fail under the default:
+
+```bash
+openssl s_client -connect <host>:8443 -groups X25519 </dev/null
+# expect: handshake failure, "Cipher is (NONE)"
 ```
 
 See the [Cryptographic Inventory](./crypto-inventory.md) for the full PQC

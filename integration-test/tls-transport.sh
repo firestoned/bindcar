@@ -8,15 +8,17 @@
 # unit tests in src/tls_test.rs cover config resolution and PEM loading; this
 # script covers what they cannot: that the listener actually completes a TLS
 # handshake, that plaintext is refused on a TLS port, that mutual TLS rejects a
-# client with no certificate, and that a half-configured listener refuses to
-# start instead of silently serving plaintext.
+# client with no certificate, that a half-configured listener refuses to
+# start instead of silently serving plaintext, and that the PQC-only default
+# refuses classical key exchange while the pqc-preferred opt-out admits it.
 #
 # No BIND9 is required — every assertion is against /api/v1/health, which does
 # not touch RNDC. That keeps this fast and runnable anywhere.
 #
 # Requirements:
 #   - bindcar binary (built via "cargo build")
-#   - openssl (certificate fixtures)
+#   - openssl (certificate fixtures, handshake probes); 3.5+ adds the hybrid
+#     ML-KEM negotiation assertions, older versions skip only those
 #   - curl with TLS support
 #
 # Usage:
@@ -70,6 +72,7 @@ start_bindcar() {
         RNDC_ALGORITHM=hmac-sha256 \
         RNDC_SECRET="$RNDC_SECRET" \
         RUST_LOG=info \
+        ${STAGE_KEY_EXCHANGE:+BIND_TLS_KEY_EXCHANGE="$STAGE_KEY_EXCHANGE"} \
         "$@" \
         "$BINDCAR_BIN" run &>"$logfile" &
     BINDCAR_PID=$!
@@ -94,12 +97,36 @@ wait_for_api() {
     return 1
 }
 
+# PQC tooling: an OpenSSL with ML-KEM (3.5+) and a curl linked against one.
+# bindcar's listener is PQC-only by default (ADR-0003), which an older curl
+# cannot reach at all. Stages 3-7 test other features, so on older tooling
+# they run with the pqc-preferred opt-out; stages 8 and 9 test the key
+# exchange modes themselves and need no ML-KEM to assert the refusals.
+PQC_TOOLING=false
+if openssl list -kem-algorithms 2>/dev/null | grep -qi 'ML-KEM-768' \
+    && curl --version 2>/dev/null | head -1 | grep -qE 'OpenSSL/(3\.([5-9]|[1-9][0-9])|[4-9])'; then
+    PQC_TOOLING=true
+fi
+if [[ "$PQC_TOOLING" == true ]]; then
+    FEATURE_KEY_EXCHANGE=""
+else
+    FEATURE_KEY_EXCHANGE="pqc-preferred"
+fi
+
+# Complete a TLS handshake with openssl s_client, passing extra flags; succeeds
+# only if a cipher was negotiated.
+tls_handshake_ok() {
+    local port="$1"; shift
+    echo | openssl s_client -connect "127.0.0.1:${port}" "$@" 2>/dev/null | grep -q 'New, TLSv1'
+}
+
 log "workspace: $TEST_ROOT"
+log "PQC-capable openssl+curl: ${PQC_TOOLING} (feature stages use key exchange: ${FEATURE_KEY_EXCHANGE:-default pqc-only})"
 mkdir -p "${TEST_ROOT}/zones"
 RNDC_SECRET="$(openssl rand -base64 32)"
 
-# --- [1/8] Fixtures ---------------------------------------------------------
-log "[1/8] generating certificate fixtures"
+# --- [1/9] Fixtures ---------------------------------------------------------
+log "[1/9] generating certificate fixtures"
 
 # Extensions are stated EXPLICITLY rather than inherited from the platform's
 # openssl.cnf. The defaults differ between distributions and OpenSSL versions:
@@ -195,8 +222,8 @@ if [[ ! -x "$BINDCAR_BIN" ]]; then
     (cd "$REPO_ROOT" && cargo build) || { fail "cargo build failed"; exit 1; }
 fi
 
-# --- [2/8] Plaintext still works (backward compatibility) -------------------
-log "[2/8] plaintext listener (no TLS configured)"
+# --- [2/9] Plaintext still works (backward compatibility) -------------------
+log "[2/9] plaintext listener (no TLS configured)"
 PORT=$((PORT_BASE))
 start_bindcar "$PORT" "${TEST_ROOT}/plain.log"
 
@@ -213,8 +240,9 @@ else
 fi
 stop_bindcar
 
-# --- [3/8] TLS listener -----------------------------------------------------
-log "[3/8] TLS listener"
+# --- [3/9] TLS listener -----------------------------------------------------
+log "[3/9] TLS listener"
+STAGE_KEY_EXCHANGE="$FEATURE_KEY_EXCHANGE"
 PORT=$((PORT_BASE + 1))
 start_bindcar "$PORT" "${TEST_ROOT}/tls.log" \
     BIND_TLS_CERT="${TEST_ROOT}/server.pem" \
@@ -253,8 +281,8 @@ else
 fi
 stop_bindcar
 
-# --- [4/8] Mutual TLS -------------------------------------------------------
-log "[4/8] mutual TLS"
+# --- [4/9] Mutual TLS -------------------------------------------------------
+log "[4/9] mutual TLS"
 PORT=$((PORT_BASE + 2))
 start_bindcar "$PORT" "${TEST_ROOT}/mtls.log" \
     BIND_TLS_CERT="${TEST_ROOT}/server.pem" \
@@ -300,8 +328,8 @@ else
 fi
 stop_bindcar
 
-# --- [5/8] Fail-closed on half-configured TLS -------------------------------
-log "[5/8] fail-closed misconfiguration"
+# --- [5/9] Fail-closed on half-configured TLS -------------------------------
+log "[5/9] fail-closed misconfiguration"
 
 # Certificate without key: must exit non-zero rather than serve plaintext.
 set +e
@@ -343,8 +371,8 @@ else
     fail "client CA without a key pair was silently ignored"
 fi
 
-# --- [6/8] Unreadable material ----------------------------------------------
-log "[6/8] unreadable TLS material"
+# --- [6/9] Unreadable material ----------------------------------------------
+log "[6/9] unreadable TLS material"
 set +e
 env BIND_ZONE_DIR="${TEST_ROOT}/zones" API_PORT=$((PORT_BASE + 5)) \
     DISABLE_AUTH=true BINDCAR_ALLOW_INSECURE_AUTH=true \
@@ -362,8 +390,8 @@ else
     fail "missing certificate file did not prevent startup"
 fi
 
-# --- [7/8] Certificate hot-reload (roadmap 06) ------------------------------
-log "[7/8] certificate hot-reload"
+# --- [7/9] Certificate hot-reload (roadmap 06) ------------------------------
+log "[7/9] certificate hot-reload"
 
 RELOAD_INTERVAL=2
 # Work on copies so the originals stay available for later comparison.
@@ -462,33 +490,104 @@ else
 fi
 stop_bindcar
 
-# --- [8/8] Post-quantum hybrid key exchange (ADR-0002, roadmap 09) ----------
-log "[8/8] post-quantum hybrid key exchange"
+# --- [8/9] PQC-only key exchange, the default (ADR-0003) --------------------
+log "[8/9] PQC-only key exchange (default)"
+STAGE_KEY_EXCHANGE=""
 
 PORT=$((PORT_BASE + 8))
-start_bindcar "$PORT" "${TEST_ROOT}/pqc.log" \
+start_bindcar "$PORT" "${TEST_ROOT}/pqc-only.log" \
     BIND_TLS_CERT="${TEST_ROOT}/server.pem" \
     BIND_TLS_KEY="${TEST_ROOT}/server-key.pem"
 
-if wait_for_api https "$PORT"; then
-    pass "PQC-stage listener is up"
+# Readiness by handshake, not curl: an older curl cannot reach this listener.
+for _ in $(seq 1 60); do
+    if grep -q 'TLS key exchange: pqc-only' "${TEST_ROOT}/pqc-only.log" 2>/dev/null; then
+        break
+    fi
+    sleep 0.25
+done
+if grep -q 'TLS key exchange: pqc-only' "${TEST_ROOT}/pqc-only.log"; then
+    pass "listener started in pqc-only mode by default"
 else
-    fail "PQC-stage listener did not come up"
+    fail "listener did not report pqc-only mode"
+    sed -n '1,40p' "${TEST_ROOT}/pqc-only.log"
+fi
+sleep 0.5
+
+if tls_handshake_ok "$PORT" -groups X25519:P-256:P-384; then
+    fail "a classical-only client completed a handshake with the PQC-only listener"
+else
+    pass "classical-only key exchange refused"
+fi
+if tls_handshake_ok "$PORT" -tls1_2; then
+    fail "a TLS 1.2 client completed a handshake with the PQC-only listener"
+else
+    pass "TLS 1.2 refused"
+fi
+sleep 0.5
+if grep -q 'refused.*pqc-preferred' "${TEST_ROOT}/pqc-only.log"; then
+    pass "refusals are logged at warn with the opt-out named"
+else
+    fail "no warn log naming the opt-out after a refused handshake"
 fi
 
-# The negotiation assertion needs an ML-KEM-capable OpenSSL (3.5+). Older
-# OpenSSLs skip with a notice rather than fail: the unit tests in
-# src/tls_test.rs assert the negotiation unconditionally, so this stage only
-# adds coverage against the real binary when the tooling allows.
-if openssl list -kem-algorithms 2>/dev/null | grep -qi 'ML-KEM-768'; then
+if [[ "$PQC_TOOLING" == true ]]; then
     PQC_OUT="$(echo | openssl s_client -connect "127.0.0.1:${PORT}" -groups X25519MLKEM768 2>/dev/null || true)"
     if grep -q 'X25519MLKEM768' <<<"$PQC_OUT"; then
         pass "X25519MLKEM768 hybrid key exchange negotiated"
     else
         fail "OpenSSL supports ML-KEM but X25519MLKEM768 was not negotiated"
     fi
+    if tls_handshake_ok "$PORT" -groups SecP256r1MLKEM768; then
+        pass "SecP256r1MLKEM768 hybrid key exchange accepted"
+    else
+        fail "SecP256r1MLKEM768 was not accepted"
+    fi
+    if curl -sk --max-time 5 "https://127.0.0.1:${PORT}/api/v1/health" >/dev/null; then
+        pass "a default PQC-capable curl reaches the API"
+    else
+        fail "a PQC-capable curl could not reach the PQC-only API"
+    fi
 else
-    log "  openssl $(openssl version 2>/dev/null | awk '{print $2}') has no ML-KEM support; negotiation assertion skipped (covered by unit tests)"
+    log "  openssl $(openssl version 2>/dev/null | awk '{print $2}') or curl lacks ML-KEM; hybrid negotiation assertions skipped (covered by unit tests)"
+fi
+stop_bindcar
+
+# --- [9/9] pqc-preferred opt-out ---------------------------------------------
+log "[9/9] pqc-preferred opt-out"
+PORT=$((PORT_BASE + 9))
+start_bindcar "$PORT" "${TEST_ROOT}/pqc-preferred.log" \
+    BIND_TLS_CERT="${TEST_ROOT}/server.pem" \
+    BIND_TLS_KEY="${TEST_ROOT}/server-key.pem" \
+    BIND_TLS_KEY_EXCHANGE=pqc-preferred
+
+if wait_for_api https "$PORT"; then
+    pass "pqc-preferred listener is up"
+else
+    fail "pqc-preferred listener did not come up"
+fi
+if grep -q 'TLS key exchange: pqc-preferred' "${TEST_ROOT}/pqc-preferred.log"; then
+    pass "pqc-preferred mode is logged as a warning at startup"
+else
+    fail "pqc-preferred mode was not logged"
+fi
+if tls_handshake_ok "$PORT" -groups X25519; then
+    pass "classical X25519 client accepted under the opt-out"
+else
+    fail "classical X25519 client refused under pqc-preferred"
+fi
+if tls_handshake_ok "$PORT" -tls1_2; then
+    pass "TLS 1.2 client accepted under the opt-out"
+else
+    fail "TLS 1.2 client refused under pqc-preferred"
+fi
+if [[ "$PQC_TOOLING" == true ]]; then
+    PQC_OUT="$(echo | openssl s_client -connect "127.0.0.1:${PORT}" 2>/dev/null || true)"
+    if grep -q 'X25519MLKEM768' <<<"$PQC_OUT"; then
+        pass "hybrid still preferred with a capable client"
+    else
+        fail "hybrid not negotiated under pqc-preferred with a capable client"
+    fi
 fi
 stop_bindcar
 

@@ -32,7 +32,7 @@ use utoipa_swagger_ui::SwaggerUi;
 #[cfg(feature = "tls")]
 use axum::extract::ConnectInfo;
 #[cfg(feature = "tls")]
-use bindcar::tls::TlsReloader;
+use bindcar::tls::{is_client_incompatible, TlsReloader};
 use bindcar::tls::{scheme_for, TlsSettings, DEFAULT_RELOAD_INTERVAL_SECS};
 use bindcar::{
     auth::authenticate,
@@ -325,7 +325,8 @@ async fn main() -> anyhow::Result<()> {
         cli.tls_key.clone(),
         cli.tls_client_ca.clone(),
     )
-    .context("invalid TLS configuration")?;
+    .context("invalid TLS configuration")?
+    .map(|settings| settings.with_key_exchange(cli.tls_key_exchange));
 
     let reload_interval = cli
         .tls_reload_interval
@@ -759,6 +760,16 @@ async fn start_server(
             return Ok(());
         };
 
+        match tls_settings.key_exchange {
+            bindcar::tls::TlsKeyExchange::PqcOnly => info!(
+                "TLS key exchange: pqc-only (TLS 1.3, hybrid ML-KEM only; classical clients are refused)"
+            ),
+            bindcar::tls::TlsKeyExchange::PqcPreferred => warn!(
+                "TLS key exchange: pqc-preferred; clients without ML-KEM fall back to classical \
+                 ECDHE, and their sessions could be decrypted later by a quantum computer"
+            ),
+        }
+
         if tls_settings.requires_client_auth() {
             info!(
             "mutual TLS enabled; clients must present a certificate trusted by the configured CA"
@@ -896,9 +907,21 @@ async fn serve_tls(
         tokio::spawn(async move {
             let tls_stream = match acceptor.accept(stream).await {
                 Ok(s) => s,
+                Err(e) if is_client_incompatible(&e) => {
+                    // A client with no shared key exchange group or protocol
+                    // version: under the PQC-only default, a classical-only
+                    // client. Not routine, so an operator must see it.
+                    warn!(
+                        "TLS handshake with {} refused: {}; the client offers no key exchange or \
+                         protocol version this listener accepts (set BIND_TLS_KEY_EXCHANGE=\
+                         pqc-preferred to admit classical clients, see ADR-0003)",
+                        peer, e
+                    );
+                    return;
+                }
                 Err(e) => {
-                    // Handshake failures are routine (probes, wrong SNI, a client
-                    // with no cert under mTLS) and must not be fatal.
+                    // Other handshake failures are routine (probes, wrong SNI, a
+                    // client with no cert under mTLS) and must not be fatal.
                     debug!("TLS handshake with {} failed: {}", peer, e);
                     return;
                 }

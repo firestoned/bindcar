@@ -4,7 +4,9 @@ SPDX-License-Identifier: MIT
 -->
 # 0002: Post-quantum hybrid key exchange via the aws-lc-rs rustls provider
 
-- **Status:** Accepted
+- **Status:** Accepted; decision 1's classical fallback default amended by
+  [ADR-0003](0003-pqc-only-tls-key-exchange-by-default.md) (2026-12-29),
+  which makes the listener PQC-only unless `pqc-preferred` is set
 - **Date:** 2026-10-04
 - **Proposed:** 2026-10-04
 - **Deciders:** Erick Bourgeois

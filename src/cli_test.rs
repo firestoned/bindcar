@@ -4,6 +4,7 @@
 //! Unit tests for the CLI module
 
 use crate::cli::{Cli, Commands};
+use crate::tls::TlsKeyExchange;
 use clap::Parser;
 
 // --- Subcommand parsing ---
@@ -69,4 +70,24 @@ fn test_run_subcommand_help_mentions_sidecar() {
         "Help text should mention subcommands, got:\n{}",
         help
     );
+}
+
+// --- TLS key exchange mode (ADR-0003) ---
+
+#[test]
+fn test_tls_key_exchange_defaults_to_pqc_only() {
+    let cli = Cli::try_parse_from(["bindcar"]).unwrap();
+    assert_eq!(cli.tls_key_exchange, TlsKeyExchange::PqcOnly);
+}
+
+#[test]
+fn test_tls_key_exchange_flag_selects_pqc_preferred() {
+    let cli = Cli::try_parse_from(["bindcar", "--tls-key-exchange", "pqc-preferred"]).unwrap();
+    assert_eq!(cli.tls_key_exchange, TlsKeyExchange::PqcPreferred);
+}
+
+#[test]
+fn test_tls_key_exchange_rejects_unknown_mode() {
+    let result = Cli::try_parse_from(["bindcar", "--tls-key-exchange", "classical"]);
+    assert!(result.is_err(), "an unknown mode must be a startup error");
 }

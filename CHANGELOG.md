@@ -6,6 +6,22 @@ All notable changes to this project will be documented in this file.
 
 ### Changed (breaking)
 
+#### [2026-12-29] - TLS listener is PQC-only by default (ADR-0003)
+
+**Author:** Erick Bourgeois
+
+- With TLS enabled, bindcar now accepts only TLS 1.3 with a hybrid
+  post-quantum key exchange (`X25519MLKEM768` or `secp256r1MLKEM768`).
+  Clients without ML-KEM (OpenSSL before 3.5, rustls on `ring`, Go before
+  1.24) and TLS 1.2 clients are refused at the handshake, with a `warn` log
+  naming the opt-out.
+- New `--tls-key-exchange` / `BIND_TLS_KEY_EXCHANGE`: `pqc-only` (default) or
+  `pqc-preferred`, which restores the previous behavior (hybrid preferred,
+  classical ECDHE and TLS 1.2 accepted).
+- **Upgrade:** a TLS-enabled bindy uses a `ring`-based client today; set
+  `BIND_TLS_KEY_EXCHANGE=pqc-preferred` on the bindcar sidecar until bindy's
+  client moves to `aws-lc-rs`. Plaintext deployments are unaffected.
+
 #### [2026-12-29] - Minimum supported Rust version is now 1.95
 
 **Author:** Erick Bourgeois
