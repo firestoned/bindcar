@@ -340,9 +340,12 @@ the hybrid group and falls back to classical ECDHE and TLS 1.2, and bindcar
 logs a startup warning that classical sessions remain harvestable.
 
 !!! warning "bindy"
-    bindy's bindcar client is rustls on the `ring` provider, which has no
-    ML-KEM. Until bindy's client moves to `aws-lc-rs`, a TLS-enabled bindy
-    needs `BIND_TLS_KEY_EXCHANGE=pqc-preferred` on the bindcar sidecar.
+    bindy releases before bindy ADR-0033 use rustls on the `ring` provider,
+    which has no ML-KEM, so a PQC-only bindcar refuses them. Upgrade bindy to
+    the release with ADR-0033 (`aws-lc-rs`, hybrid key exchange first) before
+    upgrading a TLS-enabled bindcar sidecar. The `pqc-preferred` opt-out is
+    not available there: bindy reserves the `BIND_TLS_*` variables on the
+    sidecars it manages.
 
 ### Verifying
 

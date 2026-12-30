@@ -18,9 +18,13 @@ All notable changes to this project will be documented in this file.
 - New `--tls-key-exchange` / `BIND_TLS_KEY_EXCHANGE`: `pqc-only` (default) or
   `pqc-preferred`, which restores the previous behavior (hybrid preferred,
   classical ECDHE and TLS 1.2 accepted).
-- **Upgrade:** a TLS-enabled bindy uses a `ring`-based client today; set
-  `BIND_TLS_KEY_EXCHANGE=pqc-preferred` on the bindcar sidecar until bindy's
-  client moves to `aws-lc-rs`. Plaintext deployments are unaffected.
+- **Upgrade:** with TLS enabled, upgrade bindy to the release that carries
+  bindy ADR-0033 (its client moves from `ring` to `aws-lc-rs`) before
+  upgrading the bindcar sidecar. Older bindy clients have no ML-KEM and are
+  refused. Do not try `BIND_TLS_KEY_EXCHANGE=pqc-preferred` on a
+  bindy-managed sidecar: bindy reserves the `BIND_TLS_*` variables and
+  rejects it. Other classical clients can use that opt-out. Plaintext
+  deployments are unaffected.
 
 #### [2026-12-29] - Minimum supported Rust version is now 1.95
 
