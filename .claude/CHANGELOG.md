@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-12-29 22:00] - Correct the bindy upgrade path for PQC-only TLS (ADR-0003)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `CHANGELOG.md`, `docs/src/advanced/tls.md`, `docs/adr/0003-pqc-only-tls-key-exchange-by-default.md`, this file's ADR-0003 entry: bindy users upgrade bindy (ADR-0033, aws-lc-rs client) before bindcar; the `pqc-preferred` sidecar opt-out does not apply to bindy-managed sidecars.
+
+### Why
+bindy reserves the `BIND_TLS_*` prefix (reconciler guard and admission policy 19), so the opt-out the #177 docs recommended for bindy cannot be set. Reported by the bindy session after #177 merged.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-29 21:00] - TLS listener is PQC-only by default (ADR-0003)
 
 **Author:** Erick Bourgeois
@@ -19,7 +35,7 @@ Hybrid-preferred protected only clients that already had ML-KEM; a classical cli
 On slate with Rust 1.95: `cargo fmt --check`, `make clippy`, `make clippy-all` and `cargo clippy --no-default-features --lib -D warnings` clean; `cargo test --all-features` 463 passed, `--no-default-features --lib` 237 passed. `make tls-transport-test`: every check passes, including stage 8 (PQC-only refusals, X25519MLKEM768 and SecP256r1MLKEM768 negotiated with OpenSSL 3.5.7) and stage 9 (`pqc-preferred`). `make docs` builds.
 
 ### Impact
-- [x] Breaking change (classical TLS clients, including bindy's `ring` client, need `BIND_TLS_KEY_EXCHANGE=pqc-preferred`)
+- [x] Breaking change (classical TLS clients need `BIND_TLS_KEY_EXCHANGE=pqc-preferred`; bindy must be upgraded to its ADR-0033 release first, since it reserves `BIND_TLS_*` on managed sidecars)
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [ ] Documentation only

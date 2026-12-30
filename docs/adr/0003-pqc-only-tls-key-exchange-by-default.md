@@ -84,9 +84,11 @@ Facts verified on 2026-12-29:
 ## Consequences
 
 - **Breaking for classical clients.** A TLS-enabled bindy on the `ring`
-  provider cannot connect to an upgraded bindcar until either bindy's client
-  moves to aws-lc-rs or the sidecar is started with
-  `BIND_TLS_KEY_EXCHANGE=pqc-preferred`. The same applies to `curl` and
+  provider cannot connect to an upgraded bindcar. bindy reserves the
+  `BIND_TLS_*` variables on the sidecars it manages, so `pqc-preferred` is
+  not an option there: bindy must be upgraded first, to the release with
+  bindy ADR-0033 (client on aws-lc-rs). Corrected 2026-12-29; this bullet
+  first named the sidecar opt-out as an alternative. The same applies to `curl` and
   scripts built on OpenSSL older than 3.5, and to kubelets built with Go
   older than 1.24 if HTTPS probes point at the listener. Release notes and
   bindy's upgrade guide must say so.
