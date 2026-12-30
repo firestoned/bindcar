@@ -2,7 +2,7 @@
 name = "bindcar"
 version = "0.9.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.95"
 authors = ["Erick Bourgeois <firestoned@firestoned.io>"]
 license = "MIT"
 description = "HTTP REST API for managing BIND9 zones via rndc"
@@ -39,7 +39,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 # Date/Time
-jiff = { version = "0.2", default-features = false, features = ["std"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 
 # Logging
 tracing = "0.1"
@@ -75,9 +75,12 @@ subtle = "2.6"
 # Secure temp files (0600) for passing the TSIG key to nsupdate via -k instead of argv
 tempfile = "3"
 
-# Kubernetes client (optional, for token validation)
-kube = { version = "4.0", features = ["client", "rustls-tls"], optional = true }
-k8s-openapi = { version = "0.28", default-features = false, optional = true }
+# Kubernetes client (optional, for token validation). Default features off:
+# kube 5's defaults enable the `ring` provider, which would build a second
+# rustls provider next to aws-lc-rs. `aws-lc-rs` keeps kube's TLS stack on the
+# same provider as the listener (ADR-0002), as in banlieue.
+kube = { version = "5.3", default-features = false, features = ["client", "rustls-tls", "aws-lc-rs"], optional = true }
+k8s-openapi = { version = "0.29", default-features = false, optional = true }
 sha2 = "0.11"
 
 # TLS transport for the HTTP API — behind the `tls` feature (see src/tls.rs).
@@ -89,11 +92,11 @@ sha2 = "0.11"
 #
 # `aws-lc-rs` is the crypto provider: it carries the X25519MLKEM768 hybrid
 # post-quantum key exchange (ADR-0002, roadmap 09), which `ring` does not
-# implement, and `prefer-post-quantum` orders it first. Whatever provider
-# features kube's `rustls-tls` enables alongside this, the process default is
-# installed explicitly at startup (`tls::ensure_crypto_provider()`), so two
-# enabled provider features can no longer cause the "no process-level
-# CryptoProvider" panic the old `ring` pin guarded against.
+# implement, and `prefer-post-quantum` orders it first. kube is built with its
+# `aws-lc-rs` feature and without its `ring` default, so `ring` is not in the
+# graph. The process default is still installed explicitly at startup
+# (`tls::ensure_crypto_provider()`), so a provider feature added later by
+# another dependency cannot cause the "no process-level CryptoProvider" panic.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12", "logging"], optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12", "logging"], optional = true }
 rustls-pki-types = { version = "1", features = ["std"], optional = true }
@@ -143,7 +146,7 @@ tls = [
 # `dep:rustls` rides along so TokenReview-only builds (no `tls` feature) can
 # still install the process-wide crypto provider before kube builds its TLS
 # stack (ADR-0002).
-k8s-token-review = ["server", "kube", "k8s-openapi", "k8s-openapi/v1_32", "dep:rustls"]
+k8s-token-review = ["server", "kube", "k8s-openapi", "k8s-openapi/v1_33", "dep:rustls"]
 
 [dev-dependencies]
 # Testing
@@ -153,7 +156,7 @@ serial_test = "4.0"
 tempfile = "3.27"
 
 # Enable k8s-openapi version for tests and examples
-k8s-openapi = { version = "0.28", features = ["v1_32"] }
+k8s-openapi = { version = "0.29", features = ["v1_33"] }
 
 [profile.release]
 opt-level = 3

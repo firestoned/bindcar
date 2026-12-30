@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+#### [2026-12-29] - Minimum supported Rust version is now 1.95
+
+**Author:** Erick Bourgeois
+
+- `rust-version` 1.88 -> 1.95, required by kube 5.3 (the `k8s-token-review`
+  feature). The `k8s-token-review` feature now pins the Kubernetes API types
+  at `v1_33` (k8s-openapi 0.29 dropped `v1_32`).
+- Dependencies refreshed: kube 5.3, jiff 1.1, rustls 0.23.49.
+- kube now uses the aws-lc-rs crypto provider; `ring` is no longer built.
+
 ### Added
 
 #### [2026-07-13] - Per-endpoint port support for zone transfer targets

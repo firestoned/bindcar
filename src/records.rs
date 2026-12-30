@@ -176,14 +176,12 @@ pub(crate) fn validate_record_value(record_type: &str, value: &str) -> Result<()
                 .parse::<std::net::Ipv6Addr>()
                 .map_err(|_| ApiError::InvalidRecord(format!("Invalid IPv6 address: {}", value)))?;
         }
-        "CNAME" | "NS" | "PTR" | "MX" => {
-            // Must be FQDN with trailing dot
-            if !value.ends_with('.') {
-                return Err(ApiError::InvalidRecord(format!(
-                    "{} record value must be a fully qualified domain name ending with '.': {}",
-                    record_type, value
-                )));
-            }
+        // Must be FQDN with trailing dot; a valid FQDN falls through to `_`.
+        "CNAME" | "NS" | "PTR" | "MX" if !value.ends_with('.') => {
+            return Err(ApiError::InvalidRecord(format!(
+                "{} record value must be a fully qualified domain name ending with '.': {}",
+                record_type, value
+            )));
         }
         "TXT" | "CAA" | "SRV" => {
             // No further format constraint beyond the non-empty and

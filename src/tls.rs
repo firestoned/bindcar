@@ -73,6 +73,22 @@ pub fn ensure_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
+/// The crypto provider the API listener is built with.
+///
+/// rustls 0.23.49 deprecates `ServerConfig::builder()` and
+/// `WebPkiClientVerifier::builder()`, which read the process default
+/// implicitly, in favour of `builder_with_provider()`. This passes that same
+/// process default explicitly (installing aws-lc-rs first, ADR-0002), so the
+/// listener's key exchange preference, hybrid `X25519MLKEM768` first, is
+/// unchanged.
+#[cfg(feature = "tls")]
+pub fn server_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    ensure_crypto_provider();
+    rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+}
+
 /// Errors raised while resolving or loading the TLS transport configuration.
 ///
 /// Every variant is fatal at startup — bindcar refuses to bind rather than
@@ -122,6 +138,13 @@ pub enum TlsError {
         /// The configured key path.
         path: String,
         /// Why rustls rejected the key.
+        message: String,
+    },
+
+    /// The crypto provider cannot serve the default TLS protocol versions.
+    #[error("TLS crypto provider is unusable: {message}")]
+    Provider {
+        /// Why rustls rejected the provider.
         message: String,
     },
 
@@ -268,7 +291,7 @@ pub(crate) fn build_client_verifier(
         });
     }
 
-    WebPkiClientVerifier::builder(Arc::new(roots))
+    WebPkiClientVerifier::builder_with_provider(Arc::new(roots), server_crypto_provider())
         .build()
         .map_err(|e| TlsError::ClientCaInvalid {
             path: path.to_string(),
@@ -289,12 +312,10 @@ pub(crate) fn build_client_verifier(
 /// # Errors
 /// Returns [`TlsError::CertRead`], [`TlsError::KeyRead`], [`TlsError::KeyParse`],
 /// [`TlsError::ClientCaRead`] or [`TlsError::ClientCaInvalid`] depending on which
-/// piece of material failed to load. All are fatal at startup.
+/// piece of material failed to load, or [`TlsError::Provider`] if the crypto
+/// provider cannot serve the default protocol versions. All are fatal at
+/// startup.
 pub fn build_server_config(settings: &TlsSettings) -> Result<ServerConfig, TlsError> {
-    // Deterministic provider before the builder consults the process default
-    // (ADR-0002); idempotent when main() already installed it.
-    ensure_crypto_provider();
-
     let certs = CertificateDer::pem_file_iter(&settings.cert_path)
         .map_err(|e| TlsError::CertRead {
             path: settings.cert_path.clone(),
@@ -311,7 +332,11 @@ pub fn build_server_config(settings: &TlsSettings) -> Result<ServerConfig, TlsEr
         reason: e.to_string(),
     })?;
 
-    let builder = ServerConfig::builder();
+    let builder = ServerConfig::builder_with_provider(server_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| TlsError::Provider {
+            message: e.to_string(),
+        })?;
 
     let mut config = match &settings.client_ca_path {
         Some(ca_path) => builder

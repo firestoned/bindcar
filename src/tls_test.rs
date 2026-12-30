@@ -657,3 +657,17 @@ async fn test_tls12_client_handshake_is_unchanged() {
         "the hybrid group must not be offered below TLS 1.3"
     );
 }
+
+/// rustls 0.23.49 deprecates the implicit-provider builders, so the listener
+/// passes a provider explicitly. It must be the process provider (aws-lc-rs,
+/// ADR-0002), whose preferred key exchange is the hybrid post-quantum group.
+#[cfg(feature = "tls")]
+#[test]
+fn test_server_crypto_provider_prefers_hybrid_pq_key_exchange() {
+    let provider = crate::tls::server_crypto_provider();
+    let first = provider
+        .kx_groups
+        .first()
+        .expect("provider has key exchange groups");
+    assert_eq!(first.name(), rustls::NamedGroup::X25519MLKEM768);
+}

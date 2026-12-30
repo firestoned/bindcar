@@ -114,7 +114,7 @@ fn test_soa_record_default_serial() {
     // Test that serial defaults to YYYYMMDD01 format when not provided
     let today = || {
         jiff::Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .strftime("%Y%m%d")
             .to_string()
     };
