@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
+Upgrade notes: [Upgrading to 0.10](docs/src/operations/upgrading-to-0.10.md).
+
 ### Changed (breaking)
 
 #### [2026-12-29] - TLS listener is PQC-only by default (ADR-0003)
@@ -35,6 +39,63 @@ All notable changes to this project will be documented in this file.
   at `v1_33` (k8s-openapi 0.29 dropped `v1_32`).
 - Dependencies refreshed: kube 5.3, jiff 1.1, rustls 0.23.49.
 - kube now uses the aws-lc-rs crypto provider; `ring` is no longer built.
+
+### Fixed
+
+#### [2026-12-29] - Zone writes serialized, ACLs preserved, readiness probe honest (#174)
+
+**Author:** Erick Bourgeois
+
+- Zone writes (create, PATCH, delete) take one process-wide lock. A PATCH runs
+  several separate `rndc` calls, so two concurrent requests could interleave
+  and lose a change while both returned success.
+- A failed create leaves existing zone files and journals untouched and leaves
+  no orphan file behind. Before, a create rejected by BIND could remove the
+  zone file of an existing zone.
+- PATCH no longer narrows access lists. `allow-update` entries the typed model
+  cannot hold (TSIG keys, prefixes, negation, `none`/`any`, nested blocks) are
+  kept verbatim, and a PATCH of one ACL leaves the others as they were.
+- A network prefix already in a zone's config (such as `10.0.0.0/8`) is kept
+  as written on PATCH, instead of being cut down to the single address
+  `10.0.0.0`.
+- An empty `allowTransfer` renders `allow-transfer { none; }`. BIND's own
+  default differs by version (9.18 allows any client, 9.20 refuses remote
+  ones), so an empty list no longer depends on it.
+- `/ready` returns `503` when a check fails. Kubernetes `httpGet` probes read
+  only the status code, so the earlier `200` with `ready: false` never marked
+  the pod NotReady.
+
+### Changed
+
+#### [2026-12-29] - BIND 9.20 is the tested baseline (#174)
+
+**Author:** Erick Bourgeois
+
+- Integration tests run against `internetsystemsconsortium/bind9:9.20`
+  (9.20.32). BIND 9.18 stays supported; the docs no longer claim 9.16.
+- The test harnesses start `named` with `-n 4`: on a many-core host under a
+  PID limit, 9.18 segfaults and 9.20 will not start.
+- ADR-0001's DNSSEC lifecycle quirks were re-verified on 9.20.32 and are
+  unchanged.
+
+#### [2026-12-29] - Release prep: dependencies, base images, cargo-deny
+
+**Author:** Erick Bourgeois
+
+- `Cargo.lock`: compatible updates, including aws-lc-rs 1.20, tokio 1.55.1,
+  hyper-rustls 0.27.11 and thiserror 2.0.27.
+- `docker/Dockerfile.chainguard`: `wolfi-base` and `glibc-dynamic` re-pinned
+  (multi-arch digests).
+- Docs tooling: mkdocs-material 9.8.3 and
+  mkdocs-git-revision-date-localized-plugin 1.8.1; the docs project needs
+  Python 3.11 or newer (3.10 is end-of-life).
+- New `deny.toml` and `make cargo-deny`, run in CI: RustSec advisories, yanked
+  crates, a license allow-list, crates.io only, and a ban on `ring`, which
+  has no post-quantum key exchange.
+
+## [0.9.1 and earlier]
+
+These entries shipped in 0.8.x through 0.9.1; they were not split by release.
 
 ### Added
 

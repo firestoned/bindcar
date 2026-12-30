@@ -1,0 +1,85 @@
+# Copyright (c) 2026 Erick Bourgeois, firestoned
+# SPDX-License-Identifier: MIT
+#
+# cargo-deny configuration
+# https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+#
+# Consumed by `make cargo-deny` and the `cargo-deny` job in
+# `.github/workflows/build.yaml`. Release prep re-reviews every exception
+# below and removes any that no longer earns its place.
+
+[graph]
+# Audit every feature (including k8s-token-review), so the lockfile checked is
+# everything that can ship.
+all-features = true
+
+[output]
+feature-depth = 1
+
+# ─── Advisories ─────────────────────────────────────────────────────────────
+# Fail on any unpatched RustSec advisory or yanked crate version.
+[advisories]
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+ignore = []
+
+# ─── Licenses ───────────────────────────────────────────────────────────────
+# Allow-list narrowed to the licenses present in the current tree (cargo-deny
+# warns on entries never encountered, which shows when one can go). Re-derive
+# after any dependency bump with:
+#   cargo metadata --format-version 1 --all-features \
+#     | python3 -c 'import json,sys,collections;
+#                   print(collections.Counter(p["license"] for p in json.load(sys.stdin)["packages"]).most_common())'
+[licenses]
+confidence-threshold = 0.93
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+    # CDLA-Permissive-2.0: a permissive data license, for `webpki-root-certs`
+    # only (the Mozilla CA root bundle as X.509 data), pulled in by kube-client
+    # through rustls-platform-verifier. No copyleft or patent obligations.
+    "CDLA-Permissive-2.0",
+]
+# Per-crate exceptions: a license allowed for one crate only, so it cannot
+# spread to the rest of the tree unnoticed.
+exceptions = [
+    # MPL-2.0 is file-level copyleft: changes to rndc's own files would have to
+    # be shared, nothing more. bindcar uses it unmodified as a library for the
+    # RNDC protocol.
+    { allow = ["MPL-2.0"], crate = "rndc" },
+    # Apache-2.0 WITH LLVM-exception only adds permissions. A build-time
+    # dependency of `psm` (kube-client -> jsonpath-rust -> pest ->
+    # pest_stack_guard -> psm); nothing of it is linked into bindcar.
+    { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "ar_archive_writer" },
+]
+
+# ─── Bans ───────────────────────────────────────────────────────────────────
+[bans]
+# Duplicates are warnings, not failures; `skip` records the ones reviewed and
+# accepted.
+multiple-versions = "warn"
+wildcards = "allow"
+allow-wildcard-paths = true
+skip = []
+skip-tree = []
+
+# `ring` has no ML-KEM, so it cannot offer post-quantum key exchange. bindcar
+# uses only rustls' aws-lc-rs provider (ADR-0002, ADR-0003). The ban keeps a
+# dependency's default features from quietly bringing it back, as kube 5's
+# defaults did before #176.
+deny = [
+    { crate = "ring", reason = "no post-quantum key exchange (ML-KEM); use aws-lc-rs (ADR-0002, ADR-0003)" },
+]
+
+# ─── Sources ────────────────────────────────────────────────────────────────
+# crates.io only: no git dependencies, no alternate registries.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

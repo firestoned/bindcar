@@ -180,7 +180,7 @@ spec:
 
 ```yaml
     - name: bindcar
-      image: ghcr.io/firestoned/bindcar:v0.7.4
+      image: ghcr.io/firestoned/bindcar:v0.10.0
       env:
         - name: BIND_TLS_CERT
           value: /etc/bindcar/tls/tls.crt

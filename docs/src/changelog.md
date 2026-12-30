@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
+Breaking: with TLS enabled, the listener is PQC-only by default (TLS 1.3 with
+hybrid ML-KEM key exchange), and building from source needs Rust 1.95. Read
+[Upgrading to 0.10](operations/upgrading-to-0.10.md) before upgrading,
+especially if you run bindy with TLS.
+
+- Fixed: concurrent zone writes no longer lose changes; PATCH keeps existing
+  ACLs as written; a failed create no longer touches existing zone files;
+  `/ready` returns `503` when not ready; an empty `allowTransfer` means none.
+- Changed: BIND 9.20 is the tested baseline (9.18 supported); dependencies and
+  base images refreshed; `cargo deny` gates the supply chain and bans `ring`.
+
+The full list is in the repository's
+[CHANGELOG.md](https://github.com/firestoned/bindcar/blob/main/CHANGELOG.md).
+
+## [0.9.1 and earlier]
+
 ### Added
 - **Enhanced Zone Configuration Support** - Full BIND9 zone option preservation
   - Added 30+ new structured fields to `ZoneConfig` (organized by category: access control, transfer control, DNSSEC, forwarding, zone maintenance, etc.)
