@@ -63,6 +63,22 @@ pub struct Cli {
     #[arg(long, env = "BIND_TLS_CLIENT_CA", global = true)]
     pub tls_client_ca: Option<String>,
 
+    /// Which TLS key exchanges the HTTPS listener accepts: `pqc-only` or
+    /// `pqc-preferred`.
+    ///
+    /// `pqc-only` (the default) allows only TLS 1.3 with a hybrid post-quantum
+    /// ML-KEM key exchange and refuses classical clients, whose sessions could
+    /// be recorded now and decrypted later. `pqc-preferred` also accepts
+    /// classical ECDHE and TLS 1.2, for clients without ML-KEM support (for
+    /// example a rustls client on the `ring` provider). See ADR-0003.
+    #[arg(
+        long,
+        env = "BIND_TLS_KEY_EXCHANGE",
+        global = true,
+        default_value_t = crate::tls::TlsKeyExchange::PqcOnly
+    )]
+    pub tls_key_exchange: crate::tls::TlsKeyExchange,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }

@@ -33,7 +33,7 @@ The threat model splits into three buckets:
 
 | # | Surface | Where | Algorithms | Quantum exposure | Plan |
 |---|---|---|---|---|---|
-| 1 | API TLS key exchange | `src/tls.rs` (rustls with aws-lc-rs, TLS 1.2+1.3) | Hybrid `X25519MLKEM768` preferred; classical ECDHE / X25519 for other clients | Harvest-now-decrypt-later: remediated for PQC-capable clients (ADR-0002) | Done; see [TLS Transport](./tls.md) |
+| 1 | API TLS key exchange | `src/tls.rs` (rustls with aws-lc-rs) | PQC-only by default: TLS 1.3 with hybrid `X25519MLKEM768` or `secp256r1MLKEM768`; classical ECDHE and TLS 1.2 only under the `pqc-preferred` opt-out | Harvest-now-decrypt-later: remediated for every session under the default (ADR-0002, ADR-0003) | Done; see [TLS Transport](./tls.md) |
 | 2 | API TLS server certificate, mTLS client certificates | `--tls-cert`, `--tls-client-ca` | RSA / ECDSA per the deployed PKI | Forgery only once a CRQC exists | Follows the CA ecosystem (ML-DSA X.509 profiles) |
 | 3 | RNDC control channel | `src/rndc.rs` | HMAC SHA-224/256/384/512 (MD5 and SHA-1 rejected) | Symmetric: safe with 256-bit secrets | Keep the 256-bit floor (below) |
 | 4 | TSIG for dynamic updates | `src/nsupdate.rs` | HMAC SHA-2 family (MD5 and SHA-1 rejected) | Symmetric: safe with 256-bit secrets | Done; keep the 256-bit floor (below) |

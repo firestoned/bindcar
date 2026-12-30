@@ -26,6 +26,14 @@
 > ARM64 release binaries, Chainguard and distroless images, kind e2e and
 > the full E2E gate all green with aws-lc-rs.
 >
+> **2026-12-29, PQC-only by default
+> ([ADR-0003](../../docs/adr/0003-pqc-only-tls-key-exchange-by-default.md)):**
+> the listener now accepts only TLS 1.3 with a hybrid ML-KEM group
+> (`X25519MLKEM768`, `secp256r1MLKEM768`) and refuses classical clients;
+> `BIND_TLS_KEY_EXCHANGE=pqc-preferred` restores the ADR-0002 fallback.
+> **Breaking** for classical TLS clients, bindy's `ring`-based client
+> included, so it must ride the same release notes as the TSIG change.
+>
 > Not yet released: the TSIG `hmac-md5`/`hmac-sha1` rejection is a
 > **breaking change** sitting on `main` unreleased; the next release's
 > notes and bindy's consumer upgrade guide (bindy board) must call it out.

@@ -276,6 +276,24 @@ BIND_TLS_KEY=/etc/bindcar/tls/tls.key
 **startup error** (exit 1), not a silent fallback to plaintext. Set both to
 enable TLS, or neither to serve plaintext.
 
+### BIND_TLS_KEY_EXCHANGE
+
+- **Type**: String: `pqc-only` or `pqc-preferred`
+- **Default**: `pqc-only`
+- **Required**: No
+- **CLI equivalent**: `--tls-key-exchange`
+- **Description**: Which TLS key exchanges the HTTPS listener accepts
+  (ADR-0003). `pqc-only` allows only TLS 1.3 with a hybrid post-quantum
+  ML-KEM group and refuses classical clients. `pqc-preferred` prefers the
+  hybrid group but also accepts classical ECDHE and TLS 1.2, for clients
+  without ML-KEM support (OpenSSL before 3.5, rustls on `ring`, which
+  includes bindy's client today). Any other value is a startup error. Has no
+  effect when TLS is off. See [TLS Transport](../advanced/tls.md#post-quantum-key-exchange).
+
+```bash
+BIND_TLS_KEY_EXCHANGE=pqc-only
+```
+
 ### BIND_TLS_RELOAD_INTERVAL
 
 - **Type**: Integer (seconds)

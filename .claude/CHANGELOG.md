@@ -1,5 +1,29 @@
 # Changelog
 
+## [2026-12-29 21:00] - TLS listener is PQC-only by default (ADR-0003)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `src/tls.rs`: new `TlsKeyExchange` (`pqc-only` default, `pqc-preferred`), `PQC_KX_GROUPS` (`X25519MLKEM768`, `secp256r1MLKEM768`), `crypto_provider_for`, `is_client_incompatible`; `TlsSettings` carries the mode (`with_key_exchange`), so hot-reload keeps it. `crypto_provider_for` narrows the process provider (`server_crypto_provider`, from the Dependabot rollup) to the hybrid groups, and `build_server_config` starts from it with TLS 1.3 only for PQC-only. `TlsError::KeyExchangeConfig` replaces the rollup's unreleased `TlsError::Provider`.
+- `src/cli.rs`: `--tls-key-exchange` / `BIND_TLS_KEY_EXCHANGE`, default `pqc-only`; unknown values are a startup error.
+- `src/main.rs`: applies the mode; logs it at startup (`warn` for `pqc-preferred`); a handshake refused for no shared group or version logs at `warn` naming the opt-out (other handshake failures stay at `debug`).
+- Tests: `src/tls_test.rs` (mode parsing and default, PQC groups carry ML-KEM, PQC-only accepts both hybrids and a default client, refuses classical and TLS 1.2, `pqc-preferred` falls back, refusal classification), `src/cli_test.rs` (flag default, override, rejection).
+- `integration-test/tls-transport.sh`: stage 8 asserts the PQC-only default (refusals with any OpenSSL, hybrid negotiation with 3.5+, warn log); new stage 9 covers `pqc-preferred`; stages 3 to 7 run under `pqc-preferred` when the local openssl/curl lack ML-KEM.
+- Docs: ADR-0003 (new), ADR-0002 status amended, `docs/src/advanced/tls.md`, `docs/src/advanced/crypto-inventory.md`, `docs/src/operations/env-vars.md`, roadmap 09, `ROADMAPS.md`, root `CHANGELOG.md` (breaking).
+
+### Why
+Hybrid-preferred protected only clients that already had ML-KEM; a classical client's session stayed harvestable and the server gave no sign of it. Erick chose PQC-only as the default, with an explicit opt-out, and approved ADR-0003. Ported from `wip/pqc-only-tls` onto the Dependabot rollup (rustls 0.23.49, kube 5.3, Rust 1.95).
+
+### Tests run
+On slate with Rust 1.95: `cargo fmt --check`, `make clippy`, `make clippy-all` and `cargo clippy --no-default-features --lib -D warnings` clean; `cargo test --all-features` 463 passed, `--no-default-features --lib` 237 passed. `make tls-transport-test`: every check passes, including stage 8 (PQC-only refusals, X25519MLKEM768 and SecP256r1MLKEM768 negotiated with OpenSSL 3.5.7) and stage 9 (`pqc-preferred`). `make docs` builds.
+
+### Impact
+- [x] Breaking change (classical TLS clients, including bindy's `ring` client, need `BIND_TLS_KEY_EXCHANGE=pqc-preferred`)
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-29 20:30] - Dependabot rollup: kube 5.3, jiff 1.1, Rust 1.95
 
 **Author:** Erick Bourgeois
