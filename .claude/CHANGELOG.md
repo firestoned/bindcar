@@ -1,5 +1,29 @@
 # Changelog
 
+## [2026-12-29 20:30] - Dependabot rollup: kube 5.3, jiff 1.1, Rust 1.95
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.toml`, `Cargo.lock`: kube 4.2 -> 5.3 (#166), jiff 0.2 -> 1.1 (#167), the cargo minor/patch group (#172: rustls 0.23.49, serde 1.0.230, tokio 1.55 and others). k8s-openapi 0.28 -> 0.29, which kube 5.3 requires; 0.29 drops the `v1_32` feature, so `k8s-token-review` and the dev-dependency now pin `v1_33` (also `Makefile` comment).
+- `Cargo.toml`: kube built with `default-features = false` and its `aws-lc-rs` feature, matching banlieue. kube 5's defaults enable `ring`, which put a second rustls provider next to aws-lc-rs in every `k8s-token-review` build; `ring` is now out of the dependency graph.
+- `rust-toolchain.toml`: 1.93 -> 1.95; `Cargo.toml` `rust-version`: 1.88 -> 1.95; `README.md` badge. kube 5.3 requires Rust 1.95.
+- `src/tls.rs`: new `server_crypto_provider()`; `build_server_config` and the client verifier use `builder_with_provider()` with the process provider (aws-lc-rs, ADR-0002), since rustls 0.23.49 deprecates the implicit-provider builders. New `TlsError::Provider` for a provider that cannot serve the default protocol versions. Test: `tls_test::test_server_crypto_provider_prefers_hybrid_pq_key_exchange`.
+- `src/zones_types.rs`, `src/zones_test.rs`: `Timestamp::to_zoned` -> `to_zoned_datetime` (jiff 1.0 rename).
+- `src/records.rs`: FQDN check folded into a match guard (clippy 1.95 `collapsible_match`); behavior unchanged.
+- `docs/poetry.lock`: GitPython 3.1.62 -> 3.2.1 (#157), certifi 2026.7.22 -> 2026.11.20 (critical Dependabot alert, fixed in 2026.10.18). Updated with Poetry 2.5.1, the version CI pins.
+- `.github/workflows/`: 22 action updates (#173), `firestoned/github-actions` 1.3.7 -> 1.4.1 among them.
+- `docker/`: 6 base image updates (#171).
+
+### Why
+Seven Dependabot PRs were open and every one failed CI. This lands the six worth keeping in one reviewed change. #156 (rustls 0.23.46) is superseded by #172.
+
+### Impact
+- [x] Breaking change (crate consumers need Rust 1.95+)
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-29 19:00] - TLS listener is PQC-only by default (ADR-0003)
 
 **Author:** Erick Bourgeois

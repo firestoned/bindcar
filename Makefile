@@ -5,7 +5,7 @@
 
 # Configuration
 # Note: the k8s-openapi API version is pinned via the `k8s-token-review` feature
-# in Cargo.toml (k8s-openapi/v1_32), so no K8S_OPENAPI_ENABLED_VERSION env is
+# in Cargo.toml (k8s-openapi/v1_33), so no K8S_OPENAPI_ENABLED_VERSION env is
 # needed — setting it to a different version would conflict with the feature.
 IMAGE_NAME ?= bindcar
 IMAGE_TAG ?= latest
