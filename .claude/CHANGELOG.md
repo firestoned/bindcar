@@ -31,6 +31,7 @@ fmt, clippy `-D warnings` (all features, default, `--no-default-features`) clean
 
 ### Changed
 - `Cargo.lock`: `serde`, `serde_core` and `serde_derive` 1.0.229 -> 1.0.230.
+- `Cargo.lock`: `rustls` held at 0.23.48. 0.23.49 deprecates `ServerConfig::builder()` and `WebPkiClientVerifier::builder()` in favour of `builder_with_provider()`, which fails clippy (`-D warnings`) on `src/tls.rs`; moving to the new API is a separate change.
 
 ### Why
 1.0.229 was yanked, and the Security Vulnerability Scan (`cargo audit --deny warnings`) fails on yanked crates. No vulnerability was involved; a patch bump within the same minor version, no `Cargo.toml` change.
