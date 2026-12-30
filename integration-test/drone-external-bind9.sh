@@ -13,6 +13,10 @@
 #   - openssl, curl, dig
 #   - bindcar binary (built via "cargo build")
 #
+# Everything listens on 127.0.0.1 only: this named accepts updates from any
+# client and bindcar runs with auth disabled, so neither may be reachable from
+# the network of the machine running the test.
+#
 # Ports used (all unprivileged, no root required):
 #   5353/udp+tcp — BIND9 DNS
 #   9953/tcp     — BIND9 RNDC
@@ -28,7 +32,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-BIND9_IMAGE="${BIND9_IMAGE:-internetsystemsconsortium/bind9:9.18}"
+BIND9_IMAGE="${BIND9_IMAGE:-internetsystemsconsortium/bind9:9.20}"
 CONTAINER_NAME="bindcar-drone-integration-test"
 BIND9_DNS_PORT="${BIND9_DNS_PORT:-15353}"
 BIND9_RNDC_PORT="${BIND9_RNDC_PORT:-9953}"
@@ -231,13 +235,13 @@ docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
 
 docker run -d \
     --name  "$CONTAINER_NAME" \
-    -p      "${BIND9_DNS_PORT}:5353/udp" \
-    -p      "${BIND9_DNS_PORT}:5353/tcp" \
-    -p      "${BIND9_RNDC_PORT}:953/tcp" \
+    -p      "127.0.0.1:${BIND9_DNS_PORT}:5353/udp" \
+    -p      "127.0.0.1:${BIND9_DNS_PORT}:5353/tcp" \
+    -p      "127.0.0.1:${BIND9_RNDC_PORT}:953/tcp" \
     -v      "${BIND9_CONF_DIR}:/etc/bind:ro" \
     -v      "${ZONE_DIR}:${ZONE_DIR}" \
     "$BIND9_IMAGE" \
-    -g -c /etc/bind/named.conf \
+    -g -c /etc/bind/named.conf -n 4 \
     >/dev/null
 
 # Give named a moment to either start or crash on a bad config
@@ -279,6 +283,7 @@ NSUPDATE_KEY_NAME="${RNDC_KEY_NAME}"            \
 NSUPDATE_ALGORITHM="${RNDC_ALGORITHM}"          \
 NSUPDATE_SECRET="${RNDC_SECRET}"               \
 BIND_ZONE_DIR="${ZONE_DIR}"                     \
+BIND_API_ADDRESS="127.0.0.1"                    \
 API_PORT="${BINDCAR_PORT}"                      \
 DISABLE_AUTH="true"                             \
 BINDCAR_ALLOW_INSECURE_AUTH="true"              \

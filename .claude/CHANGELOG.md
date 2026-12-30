@@ -1,5 +1,83 @@
 # Changelog
 
+## [2026-12-29 19:00] - TLS listener is PQC-only by default (ADR-0003)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `src/tls.rs`: new `TlsKeyExchange` (`pqc-only` default, `pqc-preferred`), `PQC_KX_GROUPS` (`X25519MLKEM768`, `secp256r1MLKEM768`), `crypto_provider_for`, `is_client_incompatible`; `TlsSettings` carries the mode (`with_key_exchange`), so hot-reload keeps it. `build_server_config` uses `ServerConfig::builder_with_provider` (TLS 1.3 only for PQC-only) and `WebPkiClientVerifier::builder_with_provider`, clearing the rustls 0.23.49 deprecations that failed Dependabot PR #172. New `TlsError::KeyExchangeConfig`.
+- `src/cli.rs`: `--tls-key-exchange` / `BIND_TLS_KEY_EXCHANGE`, default `pqc-only`; unknown values are a startup error.
+- `src/main.rs`: applies the mode; logs it at startup (`warn` for `pqc-preferred`); a handshake refused for no shared group or version logs at `warn` naming the opt-out (other handshake failures stay at `debug`).
+- `Cargo.lock`: rustls 0.23.48 to 0.23.49.
+- Tests: `src/tls_test.rs` (mode parsing and default, PQC groups carry ML-KEM, PQC-only accepts both hybrids and a default client, refuses classical and TLS 1.2, `pqc-preferred` falls back, refusal classification), `src/cli_test.rs` (flag default, override, rejection).
+- `integration-test/tls-transport.sh`: stage 8 asserts the PQC-only default (refusals with any OpenSSL, hybrid negotiation with 3.5+, warn log); new stage 9 covers `pqc-preferred`; stages 3 to 7 run under `pqc-preferred` when the local openssl/curl lack ML-KEM.
+- Docs: ADR-0003 (new), ADR-0002 status amended, `docs/src/advanced/tls.md`, `docs/src/advanced/crypto-inventory.md`, `docs/src/operations/env-vars.md`, roadmap 09, `ROADMAPS.md`, root `CHANGELOG.md` (breaking).
+
+### Why
+Hybrid-preferred protected only clients that already had ML-KEM; a classical client's session stayed harvestable and the server gave no sign of it. Erick chose PQC-only as the default, with an explicit opt-out.
+
+### Tests run
+fmt, clippy `-D warnings` (all features, default, `--no-default-features`) clean; 462 tests pass. TLS e2e: all 9 stages pass on slate (OpenSSL 3.5.7) and in an Ubuntu 24.04 container (OpenSSL 3.0.13, the CI runner's tooling).
+
+### Impact
+- [x] Breaking change (classical TLS clients, including bindy's `ring` client, need `BIND_TLS_KEY_EXCHANGE=pqc-preferred`)
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-29 19:45] - Cargo.lock: move off yanked serde 1.0.229
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.lock`: `serde`, `serde_core` and `serde_derive` 1.0.229 -> 1.0.230.
+- `Cargo.lock`: `rustls` held at 0.23.48. 0.23.49 deprecates `ServerConfig::builder()` and `WebPkiClientVerifier::builder()` in favour of `builder_with_provider()`, which fails clippy (`-D warnings`) on `src/tls.rs`; moving to the new API is a separate change.
+
+### Why
+1.0.229 was yanked, and the Security Vulnerability Scan (`cargo audit --deny warnings`) fails on yanked crates. No vulnerability was involved; a patch bump within the same minor version, no `Cargo.toml` change.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-29 19:30] - Kind E2E: build the e2e image without attestations
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Makefile` (`e2e-image`), `integration-test/kind-e2e.sh`: the e2e image is built with `docker build --provenance=false --sbom=false`.
+
+### Why
+Since 2026-12-14 every Kind E2E run (dependabot PRs and PR #174 alike) failed at the image load with `ctr: mismatched image rootfs and manifest layers`. Docker 29's BuildKit adds a provenance attestation manifest (platform `unknown/unknown`, one in-toto layer) to the image index by default. `docker image save --platform` keeps it, since it references the saved platform, and kind v0.24 imports with `ctr images import --all-platforms`, which tries to unpack the attestation as an image. Checked against the `e2e-image` artifact of PR #174: the index holds exactly the amd64 image and that attestation. The e2e image is a throwaway test artifact, so it needs no attestations; released images keep theirs.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only (CI and test harness only)
+
+## [2026-12-29 18:30] - Tests and docs move to BIND 9.20
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `integration-test/kind-e2e.sh`, `integration-test/drone-external-bind9.sh`: default image `internetsystemsconsortium/bind9:9.20` (was `9.18`), and `named` runs with `-n 4`. The drone test now publishes BIND's ports and binds bindcar's API on 127.0.0.1 only, since it runs `named` with `allow-update { any; }` and bindcar with auth disabled.
+- `src/dnssec_test.rs`: real `rndc dnssec -status` captures from BIND 9.20.32 (signed CSK, and just after the switch to `insecure`), with tests.
+- `src/rndc.rs`, `src/rndc_types.rs`, `src/zones.rs`, `src/zones_test.rs`: comments citing BIND behavior now name both verified versions; the BA-08 comments note that 9.20 refuses remote zone transfers by default where 9.18 allows any client.
+- Docs: `docs/src/advanced/dnssec.md`, `reference/api-zones.md`, `reference/api-health.md`, `user-guide/zone-config.md`, `user-guide/health-status.md`, `getting-started/architecture.md`, `developer-guide/contributing.md`, `README.md`: BIND 9.20 is the tested version and 9.18 is still supported (was "9.16+"); sample `rndc status` output is from 9.20.32; architecture notes the `named -n` thread cap.
+- `docs/adr/0001-dnssec-lifecycle-transitions.md`: addendum recording the 9.20.32 re-verification. `.github/community/07-dnssec-lifecycle.md`: same note.
+
+### Why
+9.20 is the current stable BIND release. The ADR-0001 quirks bindcar relies on (modzone stores a `dnssec-policy` without applying it until reconfig; re-issuing a zone config without the policy unsigns abruptly) were re-checked on 9.20.32 and are unchanged, and the kind e2e stages 8 to 10 passed 27 of 27 against it outside kind. `named` sizes its thread pools from the CPU count: on a 96-core host under a 256 PID limit, 9.18 segfaults when it needs a new thread and 9.20 refuses to start, so the test pods cap threads with `-n`.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (plus test harness defaults)
+
 ## [2026-12-08 09:00] - Kind E2E: load a single-platform image archive
 
 **Author:** Erick Bourgeois

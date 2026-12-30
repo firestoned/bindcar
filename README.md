@@ -53,7 +53,7 @@ bindcar runs as a sidecar container alongside BIND9, providing a REST interface 
 
 - **Zone management** via REST API (create, delete, reload, status, modify)
 - **Individual DNS record management** (add, update, remove records dynamically via nsupdate)
-- **DNSSEC support** with BIND9 9.16+ policy integration and automatic inline signing
+- **DNSSEC support** with BIND9 `dnssec-policy` integration and automatic inline signing (tested on BIND 9.20; 9.18 supported)
 - IP-based rate limiting with configurable thresholds (GCRA algorithm)
 - Kubernetes ServiceAccount token authentication with optional TokenReview validation
 - Fine-grained access control (audience validation, namespace/SA allowlists)

@@ -143,11 +143,11 @@ curl -X POST http://localhost:8080/api/v1/zones \
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `dnssecPolicy` | string | No | Name of DNSSEC policy defined in BIND9 configuration (requires BIND9 9.16+) |
+| `dnssecPolicy` | string | No | Name of DNSSEC policy defined in BIND9 configuration (requires BIND 9.18+; tested on 9.20) |
 | `inlineSigning` | boolean | No | Enable automatic inline signing (required when using `dnssecPolicy`) |
 
 **Prerequisites for DNSSEC**:
-- BIND9 9.16 or newer
+- BIND 9.18 or newer (9.20 tested)
 - DNSSEC policy must be defined in `named.conf`:
   ```bind
   dnssec-policy "default" {

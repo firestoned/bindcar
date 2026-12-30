@@ -81,8 +81,20 @@ fn identifier(input: &str) -> IResult<&str, &str> {
     take_while1(|c: char| c.is_alphanumeric() || c == '_' || c == '-')(input)
 }
 
-/// Parse an IP address (IPv4 or IPv6), optionally with CIDR notation
-/// Examples: 192.168.1.1, 192.168.1.1/32, 2001:db8::1, 2001:db8::1/128
+/// Prefix length of a single IPv4 host.
+const IPV4_HOST_PREFIX_LEN: u8 = 32;
+/// Prefix length of a single IPv6 host.
+const IPV6_HOST_PREFIX_LEN: u8 = 128;
+
+/// Parse a single host address (IPv4 or IPv6), optionally with a full-length
+/// host prefix.
+///
+/// Accepted: `192.168.1.1`, `192.168.1.1/32`, `2001:db8::1`, `2001:db8::1/128`.
+///
+/// A network prefix such as `10.0.0.0/8` is rejected rather than truncated to
+/// its base address: the typed model stores single hosts, so accepting it
+/// would silently narrow an ACL when a PATCH writes the zone back. Callers
+/// fall back to preserving the whole directive verbatim.
 pub(crate) fn ip_addr(input: &str) -> IResult<&str, IpAddr> {
     // Try to parse as much as possible that looks like an IP address
     let (input, addr_str) = recognize(take_while1(|c: char| {
@@ -101,11 +113,82 @@ pub(crate) fn ip_addr(input: &str) -> IResult<&str, IpAddr> {
         }
     };
 
-    // Check for optional CIDR suffix (e.g., /32 or /128) and consume it
-    let (input, _) =
-        opt(preceded(char('/'), take_while1(|c: char| c.is_numeric()))).parse(input)?;
+    // An optional prefix is accepted only when it denotes exactly this host.
+    let (rest, prefix) = opt(preceded(
+        char('/'),
+        take_while1(|c: char| c.is_ascii_digit()),
+    ))
+    .parse(input)?;
+    if let Some(prefix) = prefix {
+        let host_len = if addr.is_ipv4() {
+            IPV4_HOST_PREFIX_LEN
+        } else {
+            IPV6_HOST_PREFIX_LEN
+        };
+        if prefix.parse::<u8>().ok() != Some(host_len) {
+            return Err(nom::Err::Error(nom::error::Error::new(
+                input,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+    }
 
-    Ok((input, addr))
+    Ok((rest, addr))
+}
+
+/// Recognize a balanced `{ ... }` block, including nested blocks and quoted
+/// strings, and return it whole (outer braces included).
+///
+/// `take_until("}")` stops at the first closing brace, which truncates ACLs
+/// such as `{ !{ 192.0.2.9; }; any; }` and lets the remainder be parsed as
+/// bogus statements.
+fn balanced_block(input: &str) -> IResult<&str, &str> {
+    let (body, _) = multispace0(input)?;
+    if !body.starts_with('{') {
+        return Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Char,
+        )));
+    }
+
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    for (idx, ch) in body.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '{' if !in_quotes => depth += 1,
+            '}' if !in_quotes => {
+                depth -= 1;
+                if depth == 0 {
+                    let end = idx + ch.len_utf8();
+                    return Ok((&body[end..], &body[..end]));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Err(nom::Err::Error(nom::error::Error::new(
+        input,
+        nom::error::ErrorKind::TakeUntil,
+    )))
+}
+
+/// Parse the inside of an ACL block when every element is a plain host
+/// address: `{ 192.0.2.1; 2001:db8::1/128; }`. Anything else (keys, network
+/// prefixes, negation, named ACLs such as `none`, nested blocks) fails, so the
+/// caller keeps the directive verbatim.
+fn plain_host_acl(block: &str) -> Option<Vec<IpAddr>> {
+    let result: IResult<&str, Vec<IpAddr>> = delimited(
+        ws(char('{')),
+        many0(terminated(ws(ip_addr), semicolon)),
+        ws(char('}')),
+    )
+    .parse(block);
+    match result {
+        Ok((rest, addrs)) if rest.trim().is_empty() => Some(addrs),
+        _ => None,
+    }
 }
 
 /// Parse IP address with optional port
@@ -265,66 +348,22 @@ fn parse_allow_transfer_statement(input: &str) -> IResult<&str, ZoneStatement> {
     Ok((input, ZoneStatement::AllowTransfer(addrs)))
 }
 
-/// Parse allow-update statement: allow-update { addr; addr; }; or allow-update { key "name"; };
-/// Captures both IP addresses and raw directive for key-based updates
+/// Parse allow-update statement.
+///
+/// A list of plain host addresses becomes the typed
+/// [`ZoneStatement::AllowUpdate`]. Anything the typed model cannot represent
+/// exactly (key references, network prefixes, negation, `none`, `any`,
+/// `localhost`, nested blocks) is kept verbatim as
+/// [`ZoneStatement::AllowUpdateRaw`], so a PATCH of an unrelated field writes
+/// it back unchanged instead of narrowing or dropping it.
 fn parse_allow_update_statement(input: &str) -> IResult<&str, ZoneStatement> {
     let (input, _) = ws(tag("allow-update")).parse(input)?;
+    let (input, block) = balanced_block(input)?;
+    let (input, _) = semicolon(input)?;
 
-    // Capture the start position to extract raw content
-    let start_input = input;
-
-    // Parse the content between braces
-    let (input, _) = ws(char('{')).parse(input)?;
-
-    // Collect IP addresses and check for key references
-    let mut addrs = Vec::new();
-    let mut has_key_ref = false;
-    let mut remaining = input;
-
-    loop {
-        // Skip whitespace
-        let (input, _) = multispace0(remaining)?;
-
-        // Check if we've reached the closing brace
-        if let Ok((input, _)) = char::<_, nom::error::Error<&str>>('}')(input) {
-            remaining = input;
-            break;
-        }
-
-        // Check for "key" keyword
-        if let Ok((input, _)) = ws(tag("key")).parse(input) {
-            has_key_ref = true;
-            // Skip to the next semicolon
-            let (input, _) = take_until(";")(input)?;
-            let (input, _) = char(';')(input)?;
-            remaining = input;
-        } else if let Ok((input, addr)) = ip_addr(input) {
-            // Try to parse an IP address
-            addrs.push(addr);
-            // Consume the semicolon
-            let (input, _) = semicolon(input)?;
-            remaining = input;
-        } else {
-            // Skip to the next semicolon (handles other unknown statements)
-            let (input, _) = take_until(";")(input)?;
-            let (input, _) = char(';')(input)?;
-            remaining = input;
-        }
-    }
-
-    let (input, _) = semicolon(remaining)?;
-
-    // If we found key references, capture the raw directive
-    if has_key_ref {
-        // Extract raw content from start to end
-        let raw_len = start_input.len() - input.len();
-        let raw_content = &start_input[..raw_len];
-        Ok((
-            input,
-            ZoneStatement::AllowUpdateRaw(raw_content.to_string()),
-        ))
-    } else {
-        Ok((input, ZoneStatement::AllowUpdate(addrs)))
+    match plain_host_acl(block) {
+        Some(addrs) => Ok((input, ZoneStatement::AllowUpdate(addrs))),
+        None => Ok((input, ZoneStatement::AllowUpdateRaw(format!("{block};")))),
     }
 }
 
@@ -339,8 +378,8 @@ fn parse_unknown_statement(input: &str) -> IResult<&str, ZoneStatement> {
 
     // Try to parse value - could be a simple value or a block
     let (input, _value) = alt((
-        // Block value: { ... };
-        delimited(ws(char('{')), take_until("}"), ws(char('}'))),
+        // Block value, nested braces included: { ... };
+        balanced_block,
         // Simple value (anything until semicolon)
         take_until(";"),
     ))

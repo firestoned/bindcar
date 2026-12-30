@@ -103,3 +103,35 @@ fn test_check_tls_support_allows_the_supported_combinations() {
 fn test_tls_supported_reflects_the_build() {
     assert_eq!(super::TLS_SUPPORTED, cfg!(feature = "tls"));
 }
+
+/// BA-02: /ready must fail with 503 when a dependency is down, so a
+/// Kubernetes httpGet probe (which reads only the status code) sees it.
+#[tokio::test]
+async fn test_ready_check_returns_503_when_rndc_is_unreachable() {
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use bindcar::{nsupdate::NsupdateExecutor, rndc::RndcExecutor, types::AppState};
+    use std::sync::Arc;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let state = AppState {
+        rndc: Arc::new(
+            RndcExecutor::new(
+                "127.0.0.1:1".to_string(),
+                "sha256".to_string(),
+                "dGVzdC1zZWNyZXQtaGVyZQ==".to_string(),
+            )
+            .unwrap(),
+        ),
+        nsupdate: Arc::new(
+            NsupdateExecutor::new("127.0.0.1".to_string(), 53, None, None, None).unwrap(),
+        ),
+        zone_dir: dir.path().to_string_lossy().into_owned(),
+        key_dir: None,
+        zone_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+    };
+
+    let response = super::ready_check(State(state)).await.into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}

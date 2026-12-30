@@ -27,7 +27,7 @@ Example:
 **Environment:**
 - bindcar: v0.1.0
 - Deployment: Kubernetes 1.28
-- BIND9: 9.18
+- BIND9: 9.20
 
 **Steps to reproduce:**
 1. Create zone: `POST /api/v1/zones` with example.com
@@ -393,7 +393,7 @@ Many enterprise deployments require DNSSEC for security compliance. This feature
 ## Testing
 - Added unit tests for DNSSEC configuration validation
 - Added integration tests for creating signed zones
-- Manually tested with BIND9 9.18 in Kubernetes
+- Manually tested with BIND9 9.20 in Kubernetes
 - Verified DNSSEC signatures with `dig +dnssec`
 
 ## Breaking Changes

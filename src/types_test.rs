@@ -34,6 +34,7 @@ fn test_app_state_clone() {
         nsupdate: nsupdate.clone(),
         zone_dir: "/test/dir".to_string(),
         key_dir: None,
+        zone_write_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
 
     let cloned = state.clone();

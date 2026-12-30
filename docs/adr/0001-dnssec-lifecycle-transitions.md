@@ -191,6 +191,16 @@ and rollover scheduling ("No rollover scheduled" / next event). The key
    the full enable-via-API-then-observe path so that a future BIND (9.20+)
    changing this quirk is caught by CI rather than by code reading.
 
+   *Addendum 2026-12-29:* re-verified on BIND 9.20.32 (stable), which the
+   kind e2e now runs. Both quirks are unchanged: modzone stores a
+   `dnssec-policy` without applying it until reconfig, and re-issuing a
+   zone config without the policy unsigns the zone abruptly. The
+   `rndc dnssec -status` format is also unchanged, except that just after
+   the switch to `insecure` 9.20 reports the DS state as `unretentive`
+   where the 9.18.50 capture showed `hidden`. bindcar reports the DS state
+   verbatim and derives `signed` from the DNSKEY state alone, so the
+   difference changes nothing in its behavior.
+
 ## Consequences
 
 - Enabling and disabling DNSSEC on a live zone becomes possible through the

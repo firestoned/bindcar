@@ -32,6 +32,7 @@ fn offline_app_state() -> AppState {
         nsupdate: Arc::new(nsupdate),
         zone_dir: "/tmp".to_string(),
         key_dir: None,
+        zone_write_lock: Arc::new(tokio::sync::Mutex::new(())),
     }
 }
 
@@ -1784,4 +1785,192 @@ fn test_zone_not_found_is_served_as_404() {
     use axum::response::IntoResponse;
     let response = ApiError::ZoneNotFound("gone.example.com".to_string()).into_response();
     assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+}
+
+// ========== Security review fixes (BA-03, BA-04, BA-05, BA-08) ==========
+
+/// An RNDC endpoint on loopback that nothing listens on, so every command
+/// fails fast with a connection error (never "not found").
+const UNREACHABLE_RNDC: &str = "127.0.0.1:1";
+
+/// How long a handler blocked on the zone write lock is given to (wrongly)
+/// finish before the test concludes it is serialized.
+const LOCK_PROBE_MS: u64 = 200;
+
+/// Offline state whose zone directory is the given path.
+fn offline_app_state_in(zone_dir: &std::path::Path) -> AppState {
+    let rndc = RndcExecutor::new(
+        UNREACHABLE_RNDC.to_string(),
+        "sha256".to_string(),
+        "dGVzdC1zZWNyZXQtaGVyZQ==".to_string(),
+    )
+    .expect("offline rndc executor");
+    let nsupdate = NsupdateExecutor::new("127.0.0.1".to_string(), 53, None, None, None)
+        .expect("offline nsupdate executor");
+    AppState {
+        rndc: Arc::new(rndc),
+        nsupdate: Arc::new(nsupdate),
+        zone_dir: zone_dir.to_string_lossy().into_owned(),
+        key_dir: None,
+        zone_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+    }
+}
+
+fn primary_create_request(zone_name: &str, allow_transfer: Option<&[&str]>) -> CreateZoneRequest {
+    let mut value = serde_json::json!({
+        "zoneName": zone_name,
+        "zoneType": "primary",
+        "zoneConfig": {
+            "ttl": 3600,
+            "soa": {
+                "primaryNs": "ns1.example.com.",
+                "adminEmail": "admin.example.com.",
+                "serial": 2025010101
+            },
+            "nameServers": ["ns1.example.com."],
+            "nameServerIps": {}
+        }
+    });
+    if let Some(list) = allow_transfer {
+        value["zoneConfig"]["allowTransfer"] = serde_json::json!(list);
+    }
+    serde_json::from_value(value).expect("valid create request")
+}
+
+/// BA-03: a create that does not reach `addzone` (here, named unreachable)
+/// must leave an existing zone file and journal exactly as they were.
+#[tokio::test]
+async fn test_create_zone_leaves_existing_files_untouched_when_rndc_fails() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let zone = "live.example.com";
+    let zone_file = dir.path().join(format!("{zone}.zone"));
+    let journal = dir.path().join(format!("{zone}.zone.jnl"));
+    std::fs::write(&zone_file, "LIVE ZONE DATA").unwrap();
+    std::fs::write(&journal, "LIVE JOURNAL").unwrap();
+
+    let state = offline_app_state_in(dir.path());
+    let result = create_zone(State(state), axum::Json(primary_create_request(zone, None))).await;
+
+    assert!(
+        result.is_err(),
+        "create must fail when named is unreachable"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&zone_file).unwrap(),
+        "LIVE ZONE DATA"
+    );
+    assert_eq!(std::fs::read_to_string(&journal).unwrap(), "LIVE JOURNAL");
+}
+
+/// BA-03: a create that fails must not leave a new orphan zone file behind.
+#[tokio::test]
+async fn test_create_zone_leaves_no_orphan_file_when_rndc_fails() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let zone = "new.example.com";
+    let state = offline_app_state_in(dir.path());
+
+    let result = create_zone(State(state), axum::Json(primary_create_request(zone, None))).await;
+
+    assert!(result.is_err());
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert!(leftovers.is_empty(), "orphan files left: {leftovers:?}");
+}
+
+/// BA-04: zone writes are serialized. While another request holds the zone
+/// write lock, a PATCH must not proceed to read or write the zone.
+#[tokio::test]
+async fn test_modify_zone_waits_for_zone_write_lock() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let state = offline_app_state_in(dir.path());
+    let guard = state.zone_write_lock.clone().lock_owned().await;
+
+    let request: ModifyZoneRequest =
+        serde_json::from_value(serde_json::json!({ "alsoNotify": ["192.0.2.7"] })).unwrap();
+    let pending = tokio::spawn(modify_zone(
+        State(state),
+        Path("held.example.com".to_string()),
+        axum::Json(request),
+    ));
+
+    tokio::time::sleep(std::time::Duration::from_millis(LOCK_PROBE_MS)).await;
+    assert!(
+        !pending.is_finished(),
+        "PATCH ran while the zone write lock was held"
+    );
+
+    drop(guard);
+    let outcome = pending.await.expect("modify task");
+    assert!(
+        outcome.is_err(),
+        "offline PATCH should fail after acquiring the lock"
+    );
+}
+
+fn parsed(output: &str) -> crate::rndc_types::ZoneConfig {
+    crate::rndc_parser::parse_showzone(output).expect("valid showzone output")
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+/// BA-05: a PATCH of one ACL must not rewrite another the model cannot type.
+#[test]
+fn test_acl_patch_keeps_untouched_prefix_acl() {
+    let mut config =
+        parsed(r#"zone "z.test" { type primary; file "/z"; allow-transfer { 10.0.0.0/8; }; };"#);
+    apply_acl_request(&mut config, Some(&strings(&["192.0.2.7"])), None, None).unwrap();
+    let block = config.to_rndc_block();
+    assert!(
+        block.contains("10.0.0.0/8"),
+        "untouched ACL rewritten: {block}"
+    );
+    assert!(block.contains("also-notify { 192.0.2.7; }"), "{block}");
+}
+
+/// A PATCH that does set an ACL replaces the raw form instead of emitting
+/// the directive twice (BIND would reject the duplicate).
+#[test]
+fn test_acl_patch_replaces_raw_form_of_the_same_acl() {
+    let mut config =
+        parsed(r#"zone "z.test" { type primary; file "/z"; allow-transfer { 10.0.0.0/8; }; };"#);
+    apply_acl_request(&mut config, None, Some(&strings(&["192.0.2.8"])), None).unwrap();
+    let block = config.to_rndc_block();
+    assert_eq!(block.matches("allow-transfer").count(), 1, "{block}");
+    assert!(block.contains("allow-transfer { 192.0.2.8; }"), "{block}");
+}
+
+/// BA-08: an empty allowTransfer means "nobody", not "inherit the default"
+/// (BIND 9.18's default allows any client; 9.20's refuses remote clients).
+#[test]
+fn test_acl_patch_empty_allow_transfer_denies_all() {
+    let mut config =
+        parsed(r#"zone "z.test" { type primary; file "/z"; allow-transfer { 192.0.2.8; }; };"#);
+    apply_acl_request(&mut config, None, Some(&[]), None).unwrap();
+    let block = config.to_rndc_block();
+    assert!(block.contains("allow-transfer { none; }"), "{block}");
+}
+
+#[test]
+fn test_acl_patch_rejects_invalid_address() {
+    let mut config = parsed(r#"zone "z.test" { type primary; file "/z"; };"#);
+    let result = apply_acl_request(&mut config, None, Some(&strings(&["not-an-ip"])), None);
+    assert!(matches!(result, Err(ApiError::InvalidRequest(_))));
+}
+
+/// BA-08 on the create path: an explicit empty list renders as none, and an
+/// absent list renders nothing (inherit the server options).
+#[test]
+fn test_addzone_config_empty_allow_transfer_denies_all() {
+    let empty = build_addzone_config(&primary_create_request("a.test", Some(&[])), "/z");
+    assert!(empty.contains("allow-transfer { none; }"), "{empty}");
+
+    let absent = build_addzone_config(&primary_create_request("a.test", None), "/z");
+    assert!(!absent.contains("allow-transfer"), "{absent}");
+
+    let listed = build_addzone_config(
+        &primary_create_request("a.test", Some(&["192.0.2.1"])),
+        "/z",
+    );
+    assert!(listed.contains("allow-transfer { 192.0.2.1; }"), "{listed}");
 }

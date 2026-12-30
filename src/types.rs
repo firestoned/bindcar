@@ -27,6 +27,13 @@ pub struct AppState {
     /// `None` when not configured; only the DS endpoint requires it
     /// (ADR-0001) — everything else works without it.
     pub key_dir: Option<String>,
+    /// Serializes every request that changes zone configuration or zone files
+    /// (create, PATCH, delete). Each of those is a multi-step sequence over
+    /// separate rndc connections (for PATCH: showzone, modzone, reconfig), so
+    /// without this lock two concurrent requests interleave and one change is
+    /// silently lost while both callers see success. One bindcar instance
+    /// manages one named, so a process-wide lock is sufficient.
+    pub zone_write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Error response

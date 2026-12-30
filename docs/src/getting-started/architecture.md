@@ -154,7 +154,11 @@ sequenceDiagram
 
 ### External Dependencies
 
-- **BIND9**: DNS server (9.16+)
+- **BIND9**: DNS server. Tested against BIND 9.20 (current stable), which
+  the kind end-to-end and drone integration tests run; 9.18 is also
+  supported. On a many-core node with a container PID limit, start `named`
+  with `-n <threads>`: it sizes its thread pools from the CPU count, and 9.20
+  refuses to start when the limit is below that.
 - **RNDC**: BIND9 control utility
 
 ## Security Model
