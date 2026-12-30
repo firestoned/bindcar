@@ -59,6 +59,11 @@ clippy-all: ## Clippy for default AND k8s-token-review features (deny warnings)
 	@echo "==> clippy (k8s-token-review feature)"
 	cargo clippy --all-targets --features k8s-token-review -- -D warnings
 
+.PHONY: cargo-deny
+cargo-deny: ## Supply-chain gate: advisories, bans (no ring), licenses, sources (deny.toml)
+	@echo "==> cargo deny check"
+	cargo deny check
+
 .PHONY: unit-tests
 unit-tests: ## Unit + doctests for BOTH feature sets — no cluster required
 	@echo "==> unit tests (default features)"

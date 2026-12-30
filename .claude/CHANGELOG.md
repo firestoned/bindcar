@@ -1,5 +1,33 @@
 # Changelog
 
+## [2026-12-29 22:30] - Release prep: v0.10.0
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.toml`, `Cargo.lock`: version 0.9.0 -> 0.10.0 (minor: PQC-only TLS and the Rust 1.95 MSRV are breaking). `cargo update`: 38 compatible updates (aws-lc-rs 1.20, aws-lc-sys 0.48, tokio 1.55.1, hyper-rustls 0.27.11, thiserror 2.0.27 and others). `matchit` stays at 0.8.4, pinned by axum 0.8.9.
+- `docker/Dockerfile.chainguard`: `wolfi-base` and `glibc-dynamic` re-pinned to their current multi-arch index digests (amd64 + arm64 verified). Debian and distroless pins were already current.
+- `docs/pyproject.toml`, `docs/poetry.lock`: Python floor ^3.10 -> ^3.11 (3.10 is end-of-life; mkdocs-material 9.8 needs 3.11), mkdocs-material 9.7.7 -> 9.8.3, mkdocs-git-revision-date-localized-plugin 1.6.0 -> 1.8.1. pymdown-extensions 14 (major) left for its own PR.
+- `deny.toml` (new), `Makefile` (`cargo-deny`), `.github/workflows/build.yaml` (`cargo-deny` job, in the `ci-gate` needs): advisories with no ignores, yanked = deny, license allow-list derived from the tree with per-crate exceptions for `rndc` (MPL-2.0) and `ar_archive_writer` (Apache-2.0 WITH LLVM-exception, build-time only), crates.io only, and `ring` banned (no ML-KEM; ADR-0002, ADR-0003). Duplicate versions stay warnings with no skips (jiff 0.2/1.1 via k8s-openapi 0.29, windows-sys, syn, thiserror, rand, hashbrown).
+- `CHANGELOG.md`: new `[0.10.0]` section with #174's fixes and the BIND 9.20 baseline (both were missing) alongside the breaking entries; the shipped entries left under `[Unreleased]` move to `[0.9.1 and earlier]`.
+- `docs/src/operations/upgrading-to-0.10.md` (new, in nav), `docs/src/changelog.md` (0.10.0 summary), `docs/src/advanced/tls.md` (example image v0.7.4 -> v0.10.0).
+
+### Why
+Release prep per the banlieue/mediatore process: updates surveyed and picked by Erick first, then the version line moved for a minor release (CI stamps the exact version from the tag).
+
+### Reviews
+- VEX review: none, bindcar has no `.vex/`.
+- deny.toml review: new file; every exception checked against `cargo tree` on the final lockfile.
+
+### Tests run
+On slate (Rust 1.95) against the final lockfile: `cargo fmt --check`; `make clippy-all`, clippy `--all-features` and `--no-default-features --lib` with `-D warnings` clean; `cargo test --all-features` 463 passed, `--no-default-features --lib` 237 passed; `cargo audit --deny warnings` exit 0; `make cargo-deny`: advisories, bans, licenses, sources ok; `cargo tree -i ring` empty; `make tls-transport-test` all checks pass. `make docs` builds on the mac (mkdocs-material 9.8 now prints its May 2027 end-of-life notice).
+
+### Impact
+- [ ] Breaking change (the release carries ADR-0003 and the MSRV bump, already recorded)
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-29 22:00] - Correct the bindy upgrade path for PQC-only TLS (ADR-0003)
 
 **Author:** Erick Bourgeois

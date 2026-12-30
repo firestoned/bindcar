@@ -200,6 +200,7 @@ nav:
           - Overview: operations/deployment.md
           - Docker: operations/docker.md
           - Kubernetes: operations/kubernetes.md
+          - Upgrading to 0.10: operations/upgrading-to-0.10.md
       - Configuration:
           - Overview: operations/configuration.md
           - Environment Variables: operations/env-vars.md
